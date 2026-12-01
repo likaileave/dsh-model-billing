@@ -123,7 +123,7 @@ test('registers catalog, save and usage routes and serves one consistent state',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         models: [
-          { provider: 'qwen', model: 'max', pricing: { cacheHit: 0.5, cacheMiss: 2, output: 8 } },
+          { provider: 'qwen', model: 'max', pricing: { cacheHit: 0.5, cacheMiss: 2, output: 8 }, effort: 'high' },
           { provider: 'qwen', model: 'flash', pricing: { cacheHit: 0.5, cacheMiss: 2, output: 8 } },
           { provider: 'deepseek-account', model: 'deepseek-flash', pricing: {} },
         ],
@@ -136,6 +136,8 @@ test('registers catalog, save and usage routes and serves one consistent state',
     const afterSave = await callRoute(routes.get('/model-billing/catalog'), fakeRequest({ url: '/model-billing/catalog' }))
     assert.deepEqual(afterSave.body.models.map((model) => model.model), ['max', 'flash', 'deepseek-flash'])
     assert.equal(afterSave.body.models[0].pricing.output, 8)
+    assert.equal(afterSave.body.models[0].effort, 'high')
+    assert.equal(afterSave.body.models[1].effort, undefined)
     assert.equal(afterSave.body.models[2].pricing.builtin, true)
     assert.equal(afterSave.body.models[2].pricing.peak.output, 8)
     assert.equal(afterSave.body.display.showCost, false)

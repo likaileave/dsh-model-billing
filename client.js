@@ -47,6 +47,12 @@ window.__ModuleLoader__.load({
         show: '在选择器里显示',
         hiddenTag: '已隐藏',
         hiddenHint: '隐藏只影响模型选择器，价格与费用估算照旧。',
+        defaultEffort: '默认推理强度',
+        defaultEffortFollow: '跟随模型默认',
+        defaultEffortNote: '在模型选择器里切到该模型时自动使用该强度；不设置则由 DSH 决定。',
+        defaultEffortStale: '（已失效：{id}）',
+        effortAuto: 'Auto',
+        defaultEffortAutoNote: 'Auto 由 dsh-thinking-levels 按工具调用历史逐轮决定档位；未安装该插件时不会出现该档位。',
         cacheHitPrice: '输入 · 缓存命中',
         cacheMissPrice: '输入 · 缓存未命中',
         outputPrice: '输出',
@@ -109,6 +115,11 @@ window.__ModuleLoader__.load({
         webToolNote: '含 DeepSeek Search/Fetch 按次费 {amount}（搜索 {searchBilled}/{searchCalls} 次，抓取 {fetchBilled}/{fetchCalls} 次；只统计独立的 Search/Fetch API，模型回合内的联网搜索已随 token 计费，不在这里重复收）。',
         inTurnSearchNote: '模型回合内联网搜索 {count} 次：DeepSeek 按模型 token 计费，会话日志里只有该辅助请求、没有它的用量，所以这里只计次数、不计金额。',
         inTurnSearchTip: '本回合有 {count} 次模型回合内联网搜索（按 token 计费，未单独计价）',
+        pageFirst: '第一页',
+        pagePrev: '上一页',
+        pageNext: '下一页',
+        pageLast: '最后一页',
+        pageInput: '页码',
         listSep: '、',
         turnCost: '费用',
         turnTokens: '本轮 Token',
@@ -189,6 +200,12 @@ window.__ModuleLoader__.load({
         show: 'Show in the picker',
         hiddenTag: 'Hidden',
         hiddenHint: 'Hiding only affects the model picker; prices and estimates stay as they are.',
+        defaultEffort: 'Default reasoning effort',
+        defaultEffortFollow: 'Follow the model default',
+        defaultEffortNote: 'Applied when you switch to this model in the picker; when unset, the Harness decides.',
+        defaultEffortStale: '(stale: {id})',
+        effortAuto: 'Auto',
+        defaultEffortAutoNote: 'Auto lets dsh-thinking-levels pick the effort each round from tool history; without that plugin this level is not offered.',
         cacheHitPrice: 'Input · cache hit',
         cacheMissPrice: 'Input · cache miss',
         outputPrice: 'Output',
@@ -251,6 +268,11 @@ window.__ModuleLoader__.load({
         webToolNote: 'Includes DeepSeek Search/Fetch per-request fees {amount} (search {searchBilled}/{searchCalls}, fetch {fetchBilled}/{fetchCalls}; only the standalone Search/Fetch APIs count — in-turn web search is already paid as tokens and is not charged again).',
         inTurnSearchNote: 'In-turn web search ran {count} time(s): DeepSeek bills those as model tokens, and the session log records only the auxiliary request without its usage, so they add a count but no amount.',
         inTurnSearchTip: 'This turn made {count} in-turn web search(es), billed as model tokens and not priced separately',
+        pageFirst: 'First page',
+        pagePrev: 'Previous page',
+        pageNext: 'Next page',
+        pageLast: 'Last page',
+        pageInput: 'Page number',
         listSep: ', ',
         turnCost: 'Cost',
         turnTokens: 'Turn tokens',
@@ -314,6 +336,11 @@ window.__ModuleLoader__.load({
         ? template
         : template.replace(/\{(\w+)\}/g, (match, name) => values[name] === undefined ? match : String(values[name]))
     }
+
+    // dsh-thinking-levels advertises an `auto` level; spell it out so the menu and
+    // the settings card do not read it as a missing or broken value.
+    const effortOptionName = (translate, effort) =>
+      effort.id === 'auto' ? translate('effortAuto') : effort.name
 
     let localeService
     let modelDirectories
@@ -477,8 +504,13 @@ window.__ModuleLoader__.load({
       if (catalog.inflight !== null && !force) return catalog.inflight
       catalog.generation += 1
       const generation = catalog.generation
-      setCatalog({ status: 'loading', error: null })
-      const operation = requestJson('/model-billing/catalog')
+      // A background refresh keeps the previous data on screen: flipping to
+      // "loading" would unmount the picker seat and flash the native picker.
+      const hasData = catalog.snap.data !== null
+      setCatalog(hasData ? { error: null } : { status: 'loading', error: null })
+      // A forced read must also bypass the Host's 60s adapter caches, or a model
+      // added moments ago stays invisible until that window expires.
+      const operation = requestJson(force ? '/model-billing/catalog?refresh=1' : '/model-billing/catalog')
         .then((data) => {
           if (generation !== catalog.generation) return data
           setCatalog({ status: 'ready', data, error: null })
@@ -486,7 +518,8 @@ window.__ModuleLoader__.load({
         })
         .catch((error) => {
           if (generation === catalog.generation) {
-            setCatalog({ status: 'error', error: error instanceof Error ? error.message : String(error) })
+            const message = error instanceof Error ? error.message : String(error)
+            setCatalog(hasData ? { error: message } : { status: 'error', error: message })
           }
           return null
         })
@@ -509,6 +542,52 @@ window.__ModuleLoader__.load({
 
     function useCatalog() {
       return useSyncExternalStore(subscribeCatalog, catalogSnapshot, catalogSnapshot)
+    }
+
+    // Everything that changes the configured model list Host-side announces
+    // itself here; the native model-selection client re-reads its directory on
+    // the same events. Without this the catalog was fetched once per page load,
+    // so a model added in Settings → Models only appeared after a DSH restart.
+    const CATALOG_EVENTS = [
+      'llm/models-updated',
+      'llm/adapters-updated',
+      'settings/document-updated',
+      'credentials/record-updated',
+      'credentials/reference-updated',
+    ]
+
+    // One settings edit can announce itself through several events; coalesce
+    // them so the adapters are hit once instead of once per event.
+    const CATALOG_REFRESH_DELAY_MS = 250
+    let catalogRefreshTimer = null
+
+    function scheduleCatalogRefresh() {
+      if (catalogRefreshTimer !== null) return
+      catalogRefreshTimer = setTimeout(() => {
+        catalogRefreshTimer = null
+        void ensureCatalog(true)
+      }, CATALOG_REFRESH_DELAY_MS)
+    }
+
+    function watchCatalogEvents(ctx) {
+      ctx.inject(['remote'], (scope) => {
+        const disposers = []
+        for (const event of CATALOG_EVENTS) {
+          try {
+            disposers.push(scope.remote.$on(event, scheduleCatalogRefresh))
+          } catch {
+            // Forwarded events need interactions=answer; without them the
+            // catalog still loads once on mount.
+          }
+        }
+        return () => {
+          for (const dispose of disposers) dispose()
+          if (catalogRefreshTimer !== null) {
+            clearTimeout(catalogRefreshTimer)
+            catalogRefreshTimer = null
+          }
+        }
+      })
     }
 
     // ---------------------------------------------------------------------
@@ -708,6 +787,8 @@ window.__ModuleLoader__.load({
       .mb-hero .mb-hero-note { margin-top: 6px; text-align: right; font-size: 11.5px; color: var(--dsw-alias-label-tertiary, #8a8a92); }
       .mb-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 2px; }
       .mb-bar-count { color: var(--dsw-alias-label-secondary, #a5a5ad); font-size: 12px; }
+      .mb-bar-count[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #f85149); }
+      .mb-bar-count[data-tone="success"] { color: var(--dsw-alias-state-success-primary, #3fb950); }
       .mb-muted { color: var(--dsw-alias-label-secondary, #a5a5ad); }
       .mb-spacer { flex: 1; }
       .mb-btn { appearance: none; height: 30px; padding: 0 11px; border: 1px solid var(--dsw-alias-border-l2, #3a3a3d); border-radius: 7px; background: var(--dsw-alias-bg-layer-1, #202024); color: var(--dsw-alias-label-primary, #e8e8ea); font: inherit; font-size: 12px; cursor: pointer; }
@@ -748,6 +829,9 @@ window.__ModuleLoader__.load({
       .mb-mode-label { font-size: 12px; color: var(--dsw-alias-label-secondary, #a5a5ad); }
       .mb-mode-select { flex: none; width: auto; min-width: 168px; }
       .mb-mode-note { margin: 0; padding: 2px 2px 10px; font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-secondary, #a5a5ad); }
+      .mb-effort { display: grid; gap: 4px; }
+      .mb-effort-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .mb-effort-note { margin: 0; font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-secondary, #a5a5ad); }
       .mb-pos-input { flex: none; width: 40px; height: 22px; margin-top: 1px; padding: 0 2px; border: 1px solid var(--dsw-alias-border-l1, rgba(255, 255, 255, .1)); border-radius: 6px; background: var(--dsw-alias-bg-layer-2, #26262a); color: var(--dsw-alias-label-secondary, #a5a5ad); font: inherit; font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; cursor: text; }
       .mb-pos-input:hover, .mb-pos-input:focus { border-color: var(--dsw-alias-border-l2, #3a3a3d); background: var(--dsw-alias-bg-layer-1, #202024); color: var(--dsw-alias-label-primary, #e8e8ea); }
       .mb-pos-input:focus { outline: 2px solid var(--dsw-alias-brand-primary, #3b82f6); outline-offset: 1px; }
@@ -816,6 +900,13 @@ window.__ModuleLoader__.load({
       .mb-turn-preview, .mb-turn-model { color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .mb-turn-model { color: var(--dsw-alias-label-primary); }
       .mb-panel-note { margin: 9px 0 0; color: var(--dsw-alias-label-secondary); font-size: 11px; }
+      .mb-pager { display: flex; align-items: center; justify-content: flex-start; gap: 2px; margin-top: 8px; color: var(--dsw-alias-label-secondary); font-size: 11px; }
+      .mb-pager-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: var(--dsw-radius-sm); background: 0 0; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 14px; line-height: 1; cursor: pointer; }
+      .mb-pager-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+      .mb-pager-btn:disabled { opacity: .3; cursor: default; }
+      .mb-pager-input { width: 32px; height: 24px; margin: 0 4px; padding: 0; border: 1px solid var(--dsw-alias-border-l2, #3a3a3d); border-radius: var(--dsw-radius-sm); background: 0 0; color: var(--dsw-alias-label-primary); font: inherit; font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
+      .mb-pager-input:focus { outline: none; border-color: var(--dsw-alias-brand-primary, #3b82f6); }
+      .mb-pager-total { font-variant-numeric: tabular-nums; }
       .mb-turn { color: var(--dsw-alias-label-secondary); font-size: 12px; font-variant-numeric: tabular-nums; display: inline-flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; row-gap: 2px; max-width: 100%; }
       .mb-turn[data-size="small"] { font-size: 11px; }
       .mb-turn[data-size="large"] { font-size: 13px; }
@@ -929,6 +1020,10 @@ window.__ModuleLoader__.load({
       output: 'outputPrice',
     }
 
+    // The per-turn table is paged so a long session stays readable; every
+    // turn is still listed, the pager just walks back through older ones.
+    const TURN_PAGE_SIZE = 20
+
     function toDraftPricing(pricing) {
       if (pricing?.builtin === true) return { ...pricing, peak: { ...pricing.peak }, offPeak: { ...pricing.offPeak } }
       const source = pricing ?? {}
@@ -946,6 +1041,8 @@ window.__ModuleLoader__.load({
         name: model.name,
         isDeepSeek: model.isDeepSeek,
         hidden: model.hidden === true,
+        reasoning: model.reasoning,
+        effort: typeof model.effort === 'string' && model.effort !== '' ? model.effort : '',
         pricing: toDraftPricing(model.pricing),
       }))
     }
@@ -1065,6 +1162,10 @@ window.__ModuleLoader__.load({
 
       const toggleHidden = (index) => {
         update(index, (entry) => ({ ...entry, hidden: entry.hidden !== true }))
+      }
+
+      const setEffort = (index, effort) => {
+        update(index, (entry) => ({ ...entry, effort: typeof effort === 'string' ? effort : '' }))
       }
 
       const updateArchive = (index, change) => {
@@ -1261,16 +1362,23 @@ window.__ModuleLoader__.load({
       const save = async () => {
         if (draft === null) return
         const payload = []
+        const routeOf = (entry, pricing) => ({
+          provider: entry.provider,
+          model: entry.model,
+          hidden: entry.hidden === true,
+          ...(entry.effort ? { effort: entry.effort } : {}),
+          pricing,
+        })
         for (const entry of draft) {
           if (entry.pricing.builtin === true) {
-            payload.push({ provider: entry.provider, model: entry.model, hidden: entry.hidden === true, pricing: {} })
+            payload.push(routeOf(entry, {}))
             continue
           }
           const pricing = {}
           const blank = PRICE_FIELDS.every((field) => String(entry.pricing[field] ?? '').trim() === '')
           if (blank) {
             // Three blank fields mean "drop the override", so the official table applies again.
-            payload.push({ provider: entry.provider, model: entry.model, hidden: entry.hidden === true, pricing: {} })
+            payload.push(routeOf(entry, {}))
             continue
           }
           for (const field of PRICE_FIELDS) {
@@ -1281,7 +1389,7 @@ window.__ModuleLoader__.load({
             }
             pricing[field] = parsed
           }
-          payload.push({ provider: entry.provider, model: entry.model, hidden: entry.hidden === true, pricing })
+          payload.push(routeOf(entry, pricing))
         }
         const archivePayload = []
         const currentKeys = new Set(draft.map((entry) => `${entry.provider}\u0000${entry.model}`))
@@ -1369,8 +1477,8 @@ window.__ModuleLoader__.load({
       const renderToolbar = () => h('div', { className: 'mb-bar' },
         h('span', { className: 'mb-bar-count' }, translate('modelsCount', { count: models.length })),
         h('span', { className: 'mb-spacer' }),
-        h('span', { className: 'mb-bar-count', role: 'status' },
-          saving ? translate('saving') : dirty ? translate('unsaved') : status?.tone === 'success' ? translate('saved') : ''))
+        h('span', { className: 'mb-bar-count', 'data-tone': saving || dirty ? undefined : status?.tone, role: 'status' },
+          saving ? translate('saving') : dirty ? translate('unsaved') : status?.text ?? ''))
 
       const renderModels = () => group(translate('modelsSection'), translate('modelsHint'),
         h('div', { className: 'mb-mode-row', key: 'position-mode' },
@@ -1395,6 +1503,7 @@ window.__ModuleLoader__.load({
             onMove: move,
             onMoveTo: moveTo,
             onToggleHidden: toggleHidden,
+            onSetEffort: setEffort,
             onUpdatePrice: updatePrice,
             onResetPricing: resetPricing,
             onRestoreOfficial: restoreOfficialPricing,
@@ -1402,13 +1511,12 @@ window.__ModuleLoader__.load({
 
       if (models.length === 0) {
         // The display controls stay editable with no models configured, so the
-        // toolbar (and its save button) must still render here.
+        // toolbar (and its auto-save status) must still render here.
         return h(Fragment, null,
           h(Style),
           h('section', { className: 'mb-page' },
             renderHero(),
             renderToolbar(),
-            status === null ? null : h('div', { className: 'mb-status', 'data-tone': status.tone, role: 'status' }, status.text),
             renderDisplaySettings(),
             renderModels(),
             renderArchive(),
@@ -1421,7 +1529,6 @@ window.__ModuleLoader__.load({
         h('section', { className: 'mb-page' },
           renderHero(),
           renderToolbar(),
-          status === null ? null : h('div', { className: 'mb-status', 'data-tone': status.tone, role: 'status' }, status.text),
           renderDisplaySettings(),
           renderModels(),
           renderArchive(),
@@ -1429,7 +1536,7 @@ window.__ModuleLoader__.load({
           h('p', { className: 'mb-footer-note' }, translate('formulaNote'))))
     }
 
-    function SettingsModelCard({ entry, index, count, translate, onMove, onMoveTo, onToggleHidden, onUpdatePrice, onResetPricing, onRestoreOfficial }) {
+    function SettingsModelCard({ entry, index, count, translate, onMove, onMoveTo, onToggleHidden, onSetEffort, onUpdatePrice, onResetPricing, onRestoreOfficial }) {
       const id = useId()
       const moved = useRef(false)
       const pricing = entry.pricing
@@ -1450,6 +1557,30 @@ window.__ModuleLoader__.load({
             onChange: (event) => onUpdatePrice(index, field, event.target.value),
           }))
       })
+
+      const efforts = Array.isArray(entry.reasoning?.efforts) ? entry.reasoning.efforts : []
+      const staleEffort = efforts.length > 0 && entry.effort !== '' && !efforts.some((effort) => effort.id === entry.effort)
+      // `auto` is a scheduling hint rather than a fixed level, so it sits first.
+      const orderedEfforts = [
+        ...efforts.filter((effort) => effort.id === 'auto'),
+        ...efforts.filter((effort) => effort.id !== 'auto'),
+      ]
+      const effortNote = staleEffort || entry.effort !== 'auto' ? 'defaultEffortNote' : 'defaultEffortAutoNote'
+      const effortField = efforts.length === 0 ? null : h('div', { className: 'mb-effort' },
+        h('div', { className: 'mb-effort-row' },
+          h('label', { className: 'mb-mode-label', htmlFor: `${id}-effort` }, translate('defaultEffort')),
+          h('select', {
+            id: `${id}-effort`,
+            className: 'mb-select mb-mode-select',
+            value: entry.effort,
+            onChange: (event) => onSetEffort(index, event.target.value),
+          },
+            h('option', { value: '' }, translate('defaultEffortFollow')),
+            orderedEfforts.map((effort) => h('option', { key: effort.id, value: effort.id }, effortOptionName(translate, effort))),
+            staleEffort
+              ? h('option', { key: '__stale', value: entry.effort }, translate('defaultEffortStale', { id: entry.effort }))
+              : null)),
+        entry.effort !== '' ? h('p', { className: 'mb-effort-note' }, translate(effortNote)) : null)
 
       return h('div', { className: entry.hidden === true ? 'mb-model mb-model-hidden' : 'mb-model' },
         h('div', { className: 'mb-model-head' },
@@ -1515,6 +1646,7 @@ window.__ModuleLoader__.load({
               onClick: () => onMove(index, 1),
             }, '↓'))),
         h('div', { className: 'mb-model-body' },
+          effortField,
           entry.isDeepSeek ? h('p', { className: 'mb-note', style: { margin: 0 } }, translate('deepseekNote')) : null,
           h('div', { className: 'mb-price-group' },
             h('div', { className: 'mb-price-group-title' },
@@ -1554,6 +1686,7 @@ window.__ModuleLoader__.load({
       const [editPrices, setEditPrices] = useState({ cacheHit: '', cacheMiss: '', output: '' })
       const [savingPrice, setSavingPrice] = useState(false)
       const [priceStatus, setPriceStatus] = useState(null)
+      const [turnPage, setTurnPage] = useState(1)
       const triggerRef = useRef(null)
       const panelRef = useRef(null)
 
@@ -1701,7 +1834,12 @@ window.__ModuleLoader__.load({
           h('th', { className: 'num' }, translate('tokens')),
           h('th', { className: 'num' }, translate('cacheHit'))))
 
-      const turnRows = [...(data.turns ?? [])].reverse().slice(0, 20).map((turn) => {
+      const allTurns = [...(data.turns ?? [])].reverse()
+      const turnPageCount = Math.max(1, Math.ceil(allTurns.length / TURN_PAGE_SIZE))
+      const currentTurnPage = Math.min(Math.max(1, turnPage), turnPageCount)
+      const turnRows = allTurns
+        .slice((currentTurnPage - 1) * TURN_PAGE_SIZE, currentTurnPage * TURN_PAGE_SIZE)
+        .map((turn) => {
         const costText = turn.costKnown
           ? `≈ ${formatMoney(turn.cost)}`
           : turn.pricedAttempts > 0 ? `≈ ${formatMoney(turn.cost)}` : translate('pricePlaceholder')
@@ -1712,7 +1850,7 @@ window.__ModuleLoader__.load({
         const searchTip = turn.inTurnSearches > 0 ? translate('inTurnSearchTip', { count: turn.inTurnSearches }) : null
         return h('tr', { key: turn.turn },
           h('td', null, `#${turn.turn}`),
-          h('td', { className: 'mb-turn-preview', title: turn.preview }, turn.preview || '—'),
+          h('td', { className: 'mb-turn-preview', title: turn.prompt || turn.preview }, turn.preview || '—'),
           h('td', null, `${timeText(turn.startTime)}–${timeText(turn.endTime)}`),
           h('td', { className: 'mb-turn-model', title: [modelNames.join(' / '), searchTip].filter(Boolean).join(' · ') }, modelText),
           h('td', { className: 'num' }, costText),
@@ -1722,6 +1860,40 @@ window.__ModuleLoader__.load({
 
       const turnTable = h('div', { style: { overflowX: 'auto' } },
         h('table', { className: 'mb-table mb-turn-table' }, header, h('tbody', null, turnRows)))
+
+      const commitTurnPage = (raw) => {
+        const parsed = Number.parseInt(String(raw).trim(), 10)
+        if (!Number.isFinite(parsed)) return
+        setTurnPage(Math.min(Math.max(1, parsed), turnPageCount))
+      }
+      const pageButton = (symbol, label, disabled, target) => h('button', {
+        type: 'button',
+        className: 'mb-pager-btn',
+        'aria-label': label,
+        disabled,
+        onClick: () => setTurnPage(Math.min(Math.max(1, target), turnPageCount)),
+      }, symbol)
+      const turnPager = turnPageCount <= 1 ? null : h('div', { className: 'mb-pager' },
+        pageButton('«', translate('pageFirst'), currentTurnPage <= 1, 1),
+        pageButton('‹', translate('pagePrev'), currentTurnPage <= 1, currentTurnPage - 1),
+        h('input', {
+          key: `page-${currentTurnPage}`,
+          className: 'mb-pager-input',
+          type: 'text',
+          inputMode: 'numeric',
+          defaultValue: String(currentTurnPage),
+          'aria-label': translate('pageInput'),
+          onKeyDown: (event) => {
+            if (event.key !== 'Enter') return
+            event.preventDefault()
+            commitTurnPage(event.currentTarget.value)
+            event.currentTarget.blur()
+          },
+          onBlur: (event) => commitTurnPage(event.currentTarget.value),
+        }),
+        h('span', { className: 'mb-pager-total' }, `/ ${turnPageCount}`),
+        pageButton('›', translate('pageNext'), currentTurnPage >= turnPageCount, currentTurnPage + 1),
+        pageButton('»', translate('pageLast'), currentTurnPage >= turnPageCount, turnPageCount))
 
       const modelRows = byModel.map((model) => {
         const catalogRow = model.provider === null
@@ -1832,6 +2004,7 @@ window.__ModuleLoader__.load({
           summaryItem(translate('cacheHit'), formatPercent(totals.cacheHit)),
           summaryItem(translate('tokens'), `${formatTokens(totals.promptTokens)} / ${formatTokens(totals.outputTokens)}`)),
         turnTable,
+        turnPager,
         modelTable,
         unpricedTable,
         h('p', { className: 'mb-panel-note' }, translate('estimateNote')),
@@ -1860,7 +2033,6 @@ window.__ModuleLoader__.load({
           'aria-expanded': open ? 'true' : 'false',
           'aria-haspopup': 'dialog',
           onClick: () => setOpen((value) => !value),
-          title: translate('costEstimate'),
         },
           h('svg', {
             className: 'mb-dock-icon',
@@ -2111,6 +2283,16 @@ window.__ModuleLoader__.load({
         return map
       }, [catalogSnap.data])
 
+      const effortByKey = useMemo(() => {
+        const map = new Map()
+        for (const model of catalogSnap.data?.models ?? []) {
+          if (typeof model.effort === 'string' && model.effort !== '') {
+            map.set(`${model.provider}${MODEL_KEY_SEPARATOR}${model.model}`, model.effort)
+          }
+        }
+        return map
+      }, [catalogSnap.data])
+
       const groups = state?.groups
       const catalogModels = catalogSnap.data?.models
       const entries = useMemo(() => {
@@ -2165,24 +2347,30 @@ window.__ModuleLoader__.load({
         : (catalogModels ?? []).find((model) => model.provider === current.provider && model.model === current.model)
       const currentReasoning = currentEntry?.model.reasoning
       const effectiveEffort = current?.reasoningEffort ?? currentReasoning?.defaultEffort
+      const foundEffort = currentReasoning === undefined
+        ? undefined
+        : currentReasoning.efforts.find((effort) => effort.id === effectiveEffort)
       const effortLabel = current === null
         ? undefined
         : currentReasoning === undefined
           ? state?.retainedEffort
           : effectiveEffort === undefined
             ? translate('providerDefault')
-            : currentReasoning.efforts.find((effort) => effort.id === effectiveEffort)?.name ?? effectiveEffort
+            : foundEffort === undefined ? effectiveEffort : effortOptionName(translate, foundEffort)
+      // `auto` is a scheduling hint rather than a fixed level, so it sits first.
       const effortChoices = currentReasoning === undefined
         ? []
         : [
           ...(currentReasoning.defaultEffort === undefined
             ? [{ key: 'provider-default', effort: undefined, label: translate('providerDefault') }]
             : []),
-          ...currentReasoning.efforts.map((effort) => ({
-            key: `effort:${effort.id}`,
-            effort: effort.id,
-            label: effort.name,
-          })),
+          ...[...currentReasoning.efforts]
+            .sort((a, b) => (a.id === 'auto' ? -1 : 0) - (b.id === 'auto' ? -1 : 0))
+            .map((effort) => ({
+              key: `effort:${effort.id}`,
+              effort: effort.id,
+              label: effortOptionName(translate, effort),
+            })),
         ]
 
       const showSearch = visibleEntries.length > 4
@@ -2282,7 +2470,15 @@ window.__ModuleLoader__.load({
           close(true)
           return
         }
-        void submit({ provider: entry.group.id, model: entry.model.id })
+        // A saved default rides along only while this model still offers that effort.
+        const effort = effortByKey.get(`${entry.group.id}${MODEL_KEY_SEPARATOR}${entry.model.id}`)
+        const usable = effort !== undefined && Array.isArray(entry.model.reasoning?.efforts)
+          && entry.model.reasoning.efforts.some((item) => item.id === effort) === true
+        void submit({
+          provider: entry.group.id,
+          model: entry.model.id,
+          ...usable ? { reasoningEffort: effort } : {},
+        })
       }
 
       const chooseEffort = (effort) => {
@@ -2714,6 +2910,7 @@ window.__ModuleLoader__.load({
         })
 
         void ensureCatalog()
+        watchCatalogEvents(ctx)
 
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',

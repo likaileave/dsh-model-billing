@@ -227,14 +227,22 @@ async function buildCatalog(ctx, options = {}) {
   const hiddenKeys = new Set(state.order
     .filter((entry) => entry.hidden === true)
     .map((entry) => modelKey(entry.provider, entry.model)))
+  const effortByKey = new Map()
+  for (const entry of state.order) {
+    if (validEffort(entry.effort)) effortByKey.set(modelKey(entry.provider, entry.model), entry.effort)
+  }
   return {
     ok: true,
-    models: ranked.map((row, index) => ({
-      ...row,
-      order: index,
-      hidden: hiddenKeys.has(modelKey(row.provider, row.model)),
-      pricing: catalogPricing(row.provider, row.model, state.pricing[modelKey(row.provider, row.model)]),
-    })),
+    models: ranked.map((row, index) => {
+      const key = modelKey(row.provider, row.model)
+      return {
+        ...row,
+        order: index,
+        hidden: hiddenKeys.has(key),
+        ...(effortByKey.has(key) ? { effort: effortByKey.get(key) } : {}),
+        pricing: catalogPricing(row.provider, row.model, state.pricing[key]),
+      }
+    }),
     failures,
     pricingArchive: pricingArchive(state),
     ...stateEnvelope(state),
@@ -263,6 +271,7 @@ function stateEnvelope(state) {
       provider: entry.provider,
       model: entry.model,
       ...entry.hidden === true ? { hidden: true } : {},
+      ...(validEffort(entry.effort) ? { effort: entry.effort } : {}),
     })),
     display: { ...state.display },
   }
@@ -494,8 +503,13 @@ function messageRoute(message) {
     : undefined
 }
 
-/** A short, whitespace-collapsed preview of the first user text in one turn. */
-function userTextPreview(message) {
+/**
+ * Whitespace-collapsed first user text of one turn: a 36-character cell preview
+ * plus the whole prompt (capped so a very long first message cannot bloat the
+ * usage payload that ships with every poll).
+ */
+const PROMPT_LIMIT = 2000
+function userTextPrompt(message) {
   const content = Array.isArray(message?.content) ? message.content : []
   const text = content
     .filter((block) => block?.type === 'text' && typeof block.text === 'string')
@@ -503,9 +517,11 @@ function userTextPreview(message) {
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim()
-  if (text === '') return '（无文本）'
+  if (text === '') return { preview: '（无文本）', prompt: '（无文本）' }
   const characters = Array.from(text)
-  return characters.length > 36 ? `${characters.slice(0, 36).join('')}…` : text
+  const preview = characters.length > 36 ? `${characters.slice(0, 36).join('')}…` : text
+  const prompt = characters.length > PROMPT_LIMIT ? `${characters.slice(0, PROMPT_LIMIT).join('')}…` : text
+  return { preview, prompt }
 }
 
 /**
@@ -552,7 +568,7 @@ function computeSessionUsage(events, pricingByKey = new Map(), nameByKey = new M
   let headerAt
   let latestTime = 0
   let currentTurn = null
-  let pendingPreview = null
+  let pendingPrompt = null
   // DeepSeek's in-turn (Messages) search records only the auxiliary request, never
   // its usage, so the plugin can count those searches but cannot price them.
   let inTurnSearches = 0
@@ -565,6 +581,7 @@ function computeSessionUsage(events, pricingByKey = new Map(), nameByKey = new M
         startTime: Number(time) || 0,
         endTime: Number(time) || 0,
         preview: '',
+        prompt: '',
         seenUser: false,
         attempts: [],
         models: new Map(),
@@ -638,22 +655,24 @@ function computeSessionUsage(events, pricingByKey = new Map(), nameByKey = new M
         headerRoute = undefined
         headerAt = undefined
         const entry = ensureTurn(turn, event.time)
-        if (!entry.seenUser && pendingPreview !== null) {
-          entry.preview = pendingPreview
+        if (!entry.seenUser && pendingPrompt !== null) {
+          entry.preview = pendingPrompt.preview
+          entry.prompt = pendingPrompt.prompt
           entry.seenUser = true
-          pendingPreview = null
+          pendingPrompt = null
         }
       }
       continue
     }
     if (event?.type === 'user/message') {
-      const preview = userTextPreview(event.data)
+      const content = userTextPrompt(event.data)
       if (currentTurn === null) {
-        pendingPreview = preview
+        pendingPrompt = content
       } else {
         const entry = ensureTurn(currentTurn, event.time)
         if (!entry.seenUser) {
-          entry.preview = preview
+          entry.preview = content.preview
+          entry.prompt = content.prompt
           entry.seenUser = true
         }
       }
@@ -749,6 +768,7 @@ function computeSessionUsage(events, pricingByKey = new Map(), nameByKey = new M
       startTime: entry.startTime,
       endTime: entry.endTime,
       preview: entry.preview,
+      prompt: entry.prompt,
       cost: 0,
       toolCost: 0,
       webSearchCalls: 0,
@@ -994,7 +1014,12 @@ function normalizeState(raw) {
       const key = modelKey(entry.provider, entry.model)
       if (seen.has(key)) continue
       seen.add(key)
-      state.order.push({ provider: entry.provider, model: entry.model, ...entry.hidden === true ? { hidden: true } : {} })
+      state.order.push({
+        provider: entry.provider,
+        model: entry.model,
+        ...entry.hidden === true ? { hidden: true } : {},
+        ...(validEffort(entry.effort) ? { effort: entry.effort } : {}),
+      })
     }
   }
   if (raw?.pricing !== null && typeof raw?.pricing === 'object' && !Array.isArray(raw.pricing)) {
@@ -1037,6 +1062,11 @@ function validRoute(provider, model) {
     && !/[\u0000-\u001f\u007f]/.test(model)
 }
 
+/** A per-model default reasoning effort the picker applies when switching. */
+function validEffort(value) {
+  return typeof value === 'string' && value !== '' && value.length <= 64 && !/[\u0000-\u001f\u007f]/.test(value)
+}
+
 /** Merge one save request into the durable state and return the new envelope. */
 async function saveOrderAndPrices(ctx, body) {
   const modelsSupplied = Array.isArray(body?.models)
@@ -1062,6 +1092,9 @@ async function saveOrderAndPrices(ctx, body) {
     if (entry?.hidden !== undefined && typeof entry.hidden !== 'boolean') {
       throw new BillingRefusal(400, 'bad-request', 'hidden must be a boolean when present')
     }
+    if (entry?.effort !== undefined && !validEffort(entry.effort)) {
+      throw new BillingRefusal(400, 'bad-request', 'effort must be a non-empty string of at most 64 characters when present')
+    }
   }
   for (const entry of body?.pricingArchive ?? []) {
     if (!validRoute(entry?.provider, entry?.model)) {
@@ -1083,7 +1116,12 @@ async function saveOrderAndPrices(ctx, body) {
     if (models === null) {
       // An archive-only save must not disturb the configured order.
       for (const entry of state.order) {
-        order.push({ provider: entry.provider, model: entry.model, ...entry.hidden === true ? { hidden: true } : {} })
+        order.push({
+          provider: entry.provider,
+          model: entry.model,
+          ...entry.hidden === true ? { hidden: true } : {},
+          ...(validEffort(entry.effort) ? { effort: entry.effort } : {}),
+        })
         seen.add(modelKey(entry.provider, entry.model))
       }
     } else {
@@ -1093,7 +1131,12 @@ async function saveOrderAndPrices(ctx, body) {
         const key = modelKey(provider, model)
         if (seen.has(key)) throw new BillingRefusal(400, 'bad-request', `duplicate model: ${provider}/${model}`)
         seen.add(key)
-        order.push({ provider, model, ...entry.hidden === true ? { hidden: true } : {} })
+        order.push({
+          provider,
+          model,
+          ...entry.hidden === true ? { hidden: true } : {},
+          ...(validEffort(entry.effort) ? { effort: entry.effort } : {}),
+        })
         pricing[key] = publicPricing(entry.pricing)
       }
     }

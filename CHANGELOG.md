@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.6.0] - 2026-12-01
+
+### 新增
+
+- 每轮费用明细可以翻页：每页 20 轮，底部有首页、上一页、页码输入框、下一页、末页；不足两页时不显示翻页条。
+- 每个模型可以设置默认推理强度：在「设置 → 模型与费用」的模型卡里选择「跟随模型默认」或一个具体档位。用模型选择器切到该模型时自动使用该强度；模型不再提供该档位时不下发。已失效的档位会标注并保留，方便改选。
+- 轮次表「内容」列悬停可查看该轮第一条用户消息的完整内容，单元格仍只显示前 36 个字符。
+
+### 变更
+
+- 支持 `dsh-thinking-levels` 的 `auto` 强度：设置页与模型选择器把它显示为「Auto」并排在最前；未安装该插件时该档位不会出现。
+
+### 修复
+
+- 在设置里新增模型后，本插件的设置页与模型选择器不再需要重启 DSH 才能看到：模型目录会随 DSH 的模型、适配器、设置与凭据变更自动刷新，连续多次变更合并为一次请求，并绕过 Host 的 60 秒缓存。
+
+### Added
+
+- The per-turn cost table is paged: 20 turns per page, with first, previous, a page-number field, next and last controls; the pager stays hidden while everything fits on one page.
+- Every model can carry a default reasoning effort: choose "Follow the model default" or a specific level in Settings → Models & Cost. Switching to that model from the picker applies it, and nothing is sent when the model no longer offers that level. A stale level is labelled and kept so it can be changed.
+- Hovering a turn's content cell shows the full first user message of that turn; the cell itself still shows the first 36 characters.
+
+### Changed
+
+- `dsh-thinking-levels`' `auto` level is supported: Settings and the picker show it as "Auto" and place it first; without that plugin the level is not offered.
+
+### Fixed
+
+- A model added in Settings no longer needs a DSH restart before this plugin's settings page and picker show it: the catalog refreshes when DSH's models, adapters, settings or credentials change, bursts of changes collapse into one request, and the Host's 60-second cache is bypassed.
+
 ## [0.5.0] - 2026-11-27
 
 ### 新增

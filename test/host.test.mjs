@@ -369,6 +369,49 @@ test('keeps hidden models configured and flags them in the envelope', async () =
   }
 })
 
+test('stores a per-model default reasoning effort and rejects unusable values', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-model-billing-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = directory
+  const ctx = { logger: { warn() {} } }
+  try {
+    const envelope = await saveOrderAndPrices(ctx, {
+      models: [
+        { provider: 'qwen', model: 'qwen3.8-max', pricing: qwenPricing, effort: 'high' },
+        { provider: 'xiaomi', model: 'mimo-v2.6-pro', pricing: {} },
+      ],
+    })
+    assert.deepEqual(envelope.order, [
+      { provider: 'qwen', model: 'qwen3.8-max', effort: 'high' },
+      { provider: 'xiaomi', model: 'mimo-v2.6-pro' },
+    ])
+    assert.equal((await loadState(ctx)).order[0].effort, 'high')
+
+    // An archive-only save must keep the configured effort.
+    await saveOrderAndPrices(ctx, { pricingArchive: [] })
+    assert.equal((await loadState(ctx)).order[0].effort, 'high')
+
+    // Omitting the field on a full save clears it instead of silently keeping it.
+    await saveOrderAndPrices(ctx, {
+      models: [{ provider: 'qwen', model: 'qwen3.8-max', pricing: qwenPricing }],
+    })
+    assert.deepEqual((await loadState(ctx)).order, [{ provider: 'qwen', model: 'qwen3.8-max' }])
+
+    await assert.rejects(
+      () => saveOrderAndPrices(ctx, { models: [{ provider: 'qwen', model: 'qwen3.8-max', pricing: {}, effort: 42 }] }),
+      /effort must be a non-empty string/,
+    )
+    await assert.rejects(
+      () => saveOrderAndPrices(ctx, { models: [{ provider: 'qwen', model: 'qwen3.8-max', pricing: {}, effort: '' }] }),
+      /effort must be a non-empty string/,
+    )
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('keeps historical costs after a configured model is removed', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-model-billing-'))
   const previous = process.env.DSH_HOME
@@ -692,4 +735,30 @@ test('counts in-turn searches without inventing a price for them', () => {
   const outside = computeSessionUsage([request(9, 2, peak + 5_000)], new Map())
   assert.equal(outside.totals.inTurnSearches, 1)
   assert.equal(outside.turns.length, 0)
+})
+
+test('keeps the whole first message for the tooltip while the cell stays short', () => {
+  const long = `${'A'.repeat(40)}   ${'B'.repeat(10)}`
+  const events = [
+    { type: 'turn/start', seq: 1, time: 1_000, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 1_002, data: { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: long }] } },
+    assistant(1, 1, 3, 'deepseek-account', 'deepseek-flash', { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, 1_100),
+    { type: 'turn/end', seq: 4, time: 1_300, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const result = computeSessionUsage(events, new Map(), new Map())
+  const row = result.turns[0]
+  assert.equal(row.preview, `${'A'.repeat(36)}…`)
+  assert.equal(row.prompt, `${'A'.repeat(40)} ${'B'.repeat(10)}`)
+})
+
+test('caps the tooltip prompt at 2000 characters', () => {
+  const text = '字'.repeat(2_100)
+  const events = [
+    { type: 'turn/start', seq: 1, time: 1_000, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 1_002, data: { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] } },
+    assistant(1, 1, 3, 'deepseek-account', 'deepseek-flash', { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, 1_100),
+    { type: 'turn/end', seq: 4, time: 1_300, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const result = computeSessionUsage(events, new Map(), new Map())
+  assert.equal(result.turns[0].prompt, `${'字'.repeat(2_000)}…`)
 })

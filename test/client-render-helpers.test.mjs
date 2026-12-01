@@ -27,3 +27,26 @@ test('the settings group helper forwards every child', () => {
   assert.ok(match, 'group helper is declared')
   assert.equal(match[1].trim(), 'title, description, ...children')
 })
+
+// A model added in Settings → Models changes the Host catalog without a page
+// reload. The catalog used to be fetched once, so the new model only showed up
+// after a DSH restart; these forwarded events are what refresh it in place.
+test('the catalog refreshes when the Host announces a new model list', () => {
+  const events = source.match(/const CATALOG_EVENTS = \[([\s\S]*?)\]/)
+  assert.ok(events, 'CATALOG_EVENTS is declared')
+  for (const event of ['llm/models-updated', 'llm/adapters-updated', 'settings/document-updated', 'credentials/record-updated']) {
+    assert.ok(events[1].includes(`'${event}'`), `${event} refreshes the catalog`)
+  }
+  assert.match(source, /\$on\(event, scheduleCatalogRefresh\)/)
+  assert.match(source, /watchCatalogEvents\(ctx\)/)
+  // The forced read has to skip the Host's 60s adapter cache as well.
+  assert.match(source, /requestJson\(force \? '\/model-billing\/catalog\?refresh=1' : '\/model-billing\/catalog'\)/)
+})
+
+// A refresh must not flip the store back to "loading": the picker seat unmounts
+// whenever the status leaves "ready", which would flash the native picker on
+// every settings save.
+test('a background refresh keeps the previous catalog on screen', () => {
+  assert.match(source, /const hasData = catalog\.snap\.data !== null/)
+  assert.match(source, /setCatalog\(hasData \? \{ error: null \} : \{ status: 'loading', error: null \}\)/)
+})
