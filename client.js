@@ -59,12 +59,17 @@ window.__ModuleLoader__.load({
         perMillion: '元 / 百万 tokens',
         deepseekTag: 'DeepSeek',
         deepseekNote: '默认使用官方峰谷价；填写完整的自定义价格后，将优先按自定义价格估算。',
-        officialPrice: '官方定价',
         priceSourceOfficial: '官方价',
         priceSourceCustom: '自定义',
-        customizePrice: '自定义价格',
-        useOfficialPrice: '恢复官方价',
-        customPriceNote: '自定义价格优先于官方峰谷价；三项留空并保存即可恢复官方价。',
+        priceModeLabel: '价格来源',
+        priceModeNote: '官方价用插件内置的峰谷表；Coding Plan 照常统计用量，但不算费用。切回自定义价格会保留原来的数值。',
+        priceModeCustom: '自定义价格',
+        priceModeFlash: 'DeepSeek V4.1 Flash 官方价',
+        priceModePro: 'DeepSeek V4 Pro 官方价',
+        priceModeCoding: 'Coding Plan（不计费）',
+        codingPlanNote: '用量照常统计，但不计算费用。',
+        codingPlanShort: 'Coding Plan · 不计费',
+        customPriceNote: '三项都要填全才会产生金额；要改回官方价，把上方「价格来源」切换过去即可。',
         peak: '高峰',
         offPeak: '空闲',
         deepseekSchedule: '高峰为北京时间周一至周五 9:00–12:00、14:00–18:00（法定节假日除外）；其余时段为空闲。',
@@ -78,7 +83,6 @@ window.__ModuleLoader__.load({
         saveFailed: '保存失败：{message}',
         formula: '估算公式：缓存命中输入 × 命中价 +（未缓存输入 + 缓存写入）× 未命中价 + 输出 × 输出价。',
         formulaNote: '价格按每百万 tokens 计。缓存写入按缓存未命中价计算；未配置价格的模型不产生金额。',
-        singlePrice: '价格',
         settingsOpen: '在设置中编辑',
         costEstimate: '费用估算',
         costDetails: '输入框下方费用估算',
@@ -127,7 +131,7 @@ window.__ModuleLoader__.load({
         displayFields: '显示项目',
         displayLook: '外观',
         modelsSection: '模型顺序与单价',
-        modelsHint: '每行最左边的数字可以直接改：填入目标位次后按回车即移动（↑ / ↓ 也能微调）；单价按每百万 tokens 填写，三项留空即恢复官方价。',
+        modelsHint: '每行最左边的数字可以直接改：填入目标位次后按回车即移动（↑ / ↓ 也能微调）；价格按每百万 tokens 填写，用「价格来源」在自定义价格与内置官方价之间切换。',
         displayTurnTail: '启用轮尾显示',
         displayDock: '显示输入框下方费用估算',
         dockSection: '输入框下方费用估算',
@@ -212,12 +216,17 @@ window.__ModuleLoader__.load({
         perMillion: 'CNY / million tokens',
         deepseekTag: 'DeepSeek',
         deepseekNote: 'Official peak/off-peak prices are used by default; a complete custom price set takes precedence.',
-        officialPrice: 'Official prices',
         priceSourceOfficial: 'Official',
         priceSourceCustom: 'Custom',
-        customizePrice: 'Set custom prices',
-        useOfficialPrice: 'Restore official prices',
-        customPriceNote: 'Custom prices override the official peak/off-peak table. Leave all three blank and save to restore official prices.',
+        priceModeLabel: 'Price source',
+        priceModeNote: 'Official prices use the built-in peak/off-peak tables; Coding Plan still counts usage but charges nothing. Switching back to custom prices keeps the numbers you had.',
+        priceModeCustom: 'Custom prices',
+        priceModeFlash: 'DeepSeek V4.1 Flash official prices',
+        priceModePro: 'DeepSeek V4 Pro official prices',
+        priceModeCoding: 'Coding Plan (not billed)',
+        codingPlanNote: 'Usage is still counted, but nothing is billed.',
+        codingPlanShort: 'Coding Plan · not billed',
+        customPriceNote: 'All three prices are needed before an amount appears; switch the price source above to return to official prices.',
         peak: 'Peak',
         offPeak: 'Off-peak',
         deepseekSchedule: 'Peak: Beijing time Mon–Fri 09:00–12:00 and 14:00–18:00, excluding Chinese statutory holidays; all other times are off-peak.',
@@ -231,7 +240,6 @@ window.__ModuleLoader__.load({
         saveFailed: 'Save failed: {message}',
         formula: 'Estimate: cached input × hit price + (uncached input + cache write) × miss price + output × output price.',
         formulaNote: 'Prices are per million tokens. Cache writes use the cache-miss price; models without a full price set produce no amount.',
-        singlePrice: 'Prices',
         settingsOpen: 'Edit in Settings',
         costEstimate: 'Cost estimate',
         costDetails: 'Composer cost estimate',
@@ -280,7 +288,7 @@ window.__ModuleLoader__.load({
         displayFields: 'Shown items',
         displayLook: 'Appearance',
         modelsSection: 'Model order and prices',
-        modelsHint: 'The number at the left of each row is editable: type a target position and press Enter (the arrows still nudge); prices are per million tokens, and leaving all three blank restores the official table.',
+        modelsHint: 'The number at the left of each row is editable: type a target position and press Enter (the arrows still nudge); prices are per million tokens, and the price source switches between your own prices and the built-in official tables.',
         displayTurnTail: 'Show the turn tail',
         displayDock: 'Show the composer cost estimate',
         dockSection: 'Composer cost estimate',
@@ -341,6 +349,16 @@ window.__ModuleLoader__.load({
     // the settings card do not read it as a missing or broken value.
     const effortOptionName = (translate, effort) =>
       effort.id === 'auto' ? translate('effortAuto') : effort.name
+
+    // DeepSeek's own providers still advertise `off` on the wire while the native
+    // picker hides it, so the two menus would disagree. Mirror that rule here and
+    // keep `off` visible only when it is the level already in effect.
+    const OFF_HIDDEN_PROVIDERS = new Set(['deepseek-account', 'deepseek-official'])
+    const visibleEfforts = (efforts, provider, keepId) => {
+      if (Array.isArray(efforts) === false) return []
+      if (OFF_HIDDEN_PROVIDERS.has(provider) === false) return [...efforts]
+      return efforts.filter((effort) => effort.id !== 'off' || effort.id === keepId)
+    }
 
     let localeService
     let modelDirectories
@@ -740,15 +758,25 @@ window.__ModuleLoader__.load({
     }
 
     function PriceLines({ pricing, translate, showSource = true }) {
+      // Coding Plan is a price source, not a price set: one line says everything.
+      if (pricing?.codingPlan === true || pricing?.mode === 'coding-plan') {
+        return h('div', { className: 'mb-picker-prices' },
+          h('div', { className: 'mb-picker-price-line' }, translate('codingPlanShort')))
+      }
       const source = showSource === false ? null : pricing?.source === 'official'
         ? translate('priceSourceOfficial')
         : pricing?.source === 'user' ? translate('priceSourceCustom') : null
       const sourceLine = source === null ? null : h('div', { className: 'mb-picker-price-source' }, source)
+      // A named built-in table says which vendor rates these lines are.
+      const tableLine = typeof pricing?.mode === 'string' && typeof pricing?.label === 'string'
+        ? h('div', { className: 'mb-picker-price-source' }, pricing.label)
+        : null
       if (pricing?.builtin === true) {
         const line = (label, prices) =>
           `${label} ${translate('priceHitShort')} ${formatPrice(prices?.cacheHit)} · ${translate('priceMissShort')} ${formatPrice(prices?.cacheMiss)} · ${translate('priceOutShort')} ${formatPrice(prices?.output)} ${translate('priceUnit')}`
         return h('div', { className: 'mb-picker-prices' },
           sourceLine,
+          tableLine,
           h('div', { className: 'mb-picker-price-line' }, line(translate('peak'), pricing.peak)),
           h('div', { className: 'mb-picker-price-line' }, line(translate('offPeak'), pricing.offPeak)))
       }
@@ -850,7 +878,6 @@ window.__ModuleLoader__.load({
       .mb-price-group { border: 1px solid var(--dsw-alias-border-l1, rgba(255, 255, 255, .08)); border-radius: 9px; padding: 10px 12px 12px; }
       .mb-price-group-title { display: flex; gap: 8px; align-items: baseline; margin-bottom: 8px; font-size: 12.5px; font-weight: 600; }
       .mb-price-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-      .mb-card-actions { margin-top: 10px; display: flex; justify-content: flex-end; }
       .mb-field { display: grid; gap: 4px; min-width: 0; }
       .mb-field-label { color: var(--dsw-alias-label-secondary, #a5a5ad); font-size: 11px; }
       .mb-input { width: 100%; height: 30px; border: 1px solid var(--dsw-alias-border-l2, #3a3a3d); border-radius: 7px; background: var(--dsw-alias-bg-layer-2, #26262a); color: var(--dsw-alias-label-primary, #e8e8ea); padding: 0 9px; font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -1014,6 +1041,10 @@ window.__ModuleLoader__.load({
     // ---------------------------------------------------------------------
 
     const PRICE_FIELDS = ['cacheHit', 'cacheMiss', 'output']
+    // Built-in price sources. An empty mode means the user's own prices; the
+    // other three name tables the Host owns, so no price is typed twice.
+    const PRICE_MODE_IDS = ['deepseek-flash', 'deepseek-v4-pro', 'coding-plan']
+    const isPriceMode = (value) => typeof value === 'string' && PRICE_MODE_IDS.includes(value)
     const PRICE_LABEL_KEYS = {
       cacheHit: 'cacheHitPrice',
       cacheMiss: 'cacheMissPrice',
@@ -1025,12 +1056,15 @@ window.__ModuleLoader__.load({
     const TURN_PAGE_SIZE = 20
 
     function toDraftPricing(pricing) {
-      if (pricing?.builtin === true) return { ...pricing, peak: { ...pricing.peak }, offPeak: { ...pricing.offPeak } }
       const source = pricing ?? {}
-      return Object.fromEntries(PRICE_FIELDS.map((field) => [
+      const mode = isPriceMode(source.mode) ? source.mode : ''
+      const flat = Object.fromEntries(PRICE_FIELDS.map((field) => [
         field,
         source[field] === null || source[field] === undefined ? '' : String(source[field]),
       ]))
+      // The built-in tables ride along so the select can switch modes without a
+      // round trip; the flat numbers stay so "custom prices" can restore them.
+      return { ...flat, mode, tables: source.tables }
     }
 
     function toDraft(models) {
@@ -1100,27 +1134,11 @@ window.__ModuleLoader__.load({
         }))
       }
 
-      // "Custom prices" starts from blank fields; the user opts in explicitly.
-      const resetPricing = (index) => {
-        update(index, (entry) => ({
-          ...entry,
-          pricing: { cacheHit: '', cacheMiss: '', output: '' },
-        }))
-      }
-
-      // "Restore official prices" puts the built-in peak/off-peak card back
-      // immediately, so the user sees the official table before saving.
-      const restoreOfficialPricing = (index) => {
-        const entry = models[index]
-        if (entry === undefined) return
-        const catalogRow = (snap.data?.models ?? []).find((row) =>
-          row.provider === entry.provider && row.model === entry.model)
-        const official = catalogRow?.pricing?.official
-          ?? (catalogRow?.pricing?.builtin === true ? catalogRow.pricing : null)
-        const restored = official?.builtin === true
-          ? toDraftPricing(official)
-          : { cacheHit: '', cacheMiss: '', output: '' }
-        update(index, (current) => ({ ...current, pricing: restored }))
+      // Picking a price source only swaps the mode: the typed prices stay in the
+// draft, so going back to custom prices restores what the route had before.
+      const setPriceMode = (index, mode) => {
+        const next = isPriceMode(mode) ? mode : ''
+        update(index, (entry) => ({ ...entry, pricing: { ...entry.pricing, mode: next } }))
       }
 
       const move = (index, delta) => {
@@ -1340,15 +1358,19 @@ window.__ModuleLoader__.load({
                 onClick: () => removeArchive(index),
               }, translate('remove'))),
             h('div', { className: 'mb-price-grid' },
-              PRICE_FIELDS.map((field) => h('input', {
-                key: field,
-                className: 'mb-input',
-                inputMode: 'decimal',
-                placeholder: translate(PRICE_LABEL_KEYS[field]),
-                'aria-label': translate(PRICE_LABEL_KEYS[field]),
-                value: entry.pricing[field] ?? '',
-                onChange: (event) => updateArchivePrice(index, field, event.target.value),
-              }))))),
+              typeof entry.pricing.mode === 'string' && entry.pricing.mode !== ''
+                // A retired route can sit on a built-in table too; show the card
+                // instead of three blanks, which would silently drop the mode on save.
+                ? h(PriceLines, { pricing: entry.pricing, translate, showSource: false })
+                : PRICE_FIELDS.map((field) => h('input', {
+                  key: field,
+                  className: 'mb-input',
+                  inputMode: 'decimal',
+                  placeholder: translate(PRICE_LABEL_KEYS[field]),
+                  'aria-label': translate(PRICE_LABEL_KEYS[field]),
+                  value: entry.pricing[field] ?? '',
+                  onChange: (event) => updateArchivePrice(index, field, event.target.value),
+                }))))),
         h('div', { className: 'mb-archive-actions' },
           h('button', { type: 'button', className: 'mb-btn', onClick: addArchive }, translate('addArchive')),
           archiveRows.length === 0
@@ -1370,14 +1392,18 @@ window.__ModuleLoader__.load({
           pricing,
         })
         for (const entry of draft) {
-          if (entry.pricing.builtin === true) {
-            payload.push(routeOf(entry, {}))
+          const mode = isPriceMode(entry.pricing.mode) ? entry.pricing.mode : ''
+          if (mode !== '') {
+            // A built-in table (or the zero-cost plan) is stored as its name, not
+            // as numbers, so later rate changes reach every route using it.
+            payload.push(routeOf(entry, { mode }))
             continue
           }
           const pricing = {}
           const blank = PRICE_FIELDS.every((field) => String(entry.pricing[field] ?? '').trim() === '')
           if (blank) {
-            // Three blank fields mean "drop the override", so the official table applies again.
+            // Three blank fields clear the stored override: a DeepSeek route falls
+            // back to its own table, any other route stays unpriced.
             payload.push(routeOf(entry, {}))
             continue
           }
@@ -1404,6 +1430,11 @@ window.__ModuleLoader__.load({
           if (currentKeys.has(`${provider}\u0000${model}`)) {
             setStatus({ tone: 'error', text: translate('archiveConflict') })
             return
+          }
+          const mode = isPriceMode(entry.pricing.mode) ? entry.pricing.mode : ''
+          if (mode !== '') {
+            archivePayload.push({ provider, model, pricing: { mode } })
+            continue
           }
           const pricing = {}
           const blank = PRICE_FIELDS.every((field) => String(entry.pricing[field] ?? '').trim() === '')
@@ -1505,8 +1536,7 @@ window.__ModuleLoader__.load({
             onToggleHidden: toggleHidden,
             onSetEffort: setEffort,
             onUpdatePrice: updatePrice,
-            onResetPricing: resetPricing,
-            onRestoreOfficial: restoreOfficialPricing,
+            onSetPriceMode: setPriceMode,
           })))
 
       if (models.length === 0) {
@@ -1536,13 +1566,22 @@ window.__ModuleLoader__.load({
           h('p', { className: 'mb-footer-note' }, translate('formulaNote'))))
     }
 
-    function SettingsModelCard({ entry, index, count, translate, onMove, onMoveTo, onToggleHidden, onSetEffort, onUpdatePrice, onResetPricing, onRestoreOfficial }) {
+    function SettingsModelCard({ entry, index, count, translate, onMove, onMoveTo, onToggleHidden, onSetEffort, onUpdatePrice, onSetPriceMode }) {
       const id = useId()
       const moved = useRef(false)
       const pricing = entry.pricing
-      const builtin = pricing.builtin === true
-      const custom = entry.isDeepSeek && !builtin
-      const fields = builtin ? null : PRICE_FIELDS.map((field) => {
+      const mode = isPriceMode(pricing.mode) ? pricing.mode : ''
+      const coding = mode === 'coding-plan'
+      const official = mode !== '' && !coding
+      const table = official ? pricing.tables?.[mode] ?? null : null
+      // The card ships its own copy of the tables, so switching modes shows the
+      // official lines immediately instead of waiting for a reload.
+      const shown = table === null ? pricing : { ...table, ...pricing, peak: table.peak, offPeak: table.offPeak, codingPlan: false }
+      const modeTitle = mode === ''
+        ? translate('priceModeCustom')
+        : coding ? translate('codingPlanShort') : table?.label ?? translate('priceModeFlash')
+      const custom = entry.isDeepSeek && mode === ''
+      const fields = mode !== '' ? null : PRICE_FIELDS.map((field) => {
         const inputId = `${id}-${field}`
         return h('label', { className: 'mb-field', htmlFor: inputId, key: field },
           h('span', { className: 'mb-field-label' }, translate(PRICE_LABEL_KEYS[field])),
@@ -1558,7 +1597,11 @@ window.__ModuleLoader__.load({
           }))
       })
 
-      const efforts = Array.isArray(entry.reasoning?.efforts) ? entry.reasoning.efforts : []
+      const efforts = visibleEfforts(
+        entry.reasoning?.efforts,
+        entry.provider,
+        entry.effort !== '' ? entry.effort : entry.reasoning?.defaultEffort ?? '',
+      )
       const staleEffort = efforts.length > 0 && entry.effort !== '' && !efforts.some((effort) => effort.id === entry.effort)
       // `auto` is a scheduling hint rather than a fixed level, so it sits first.
       const orderedEfforts = [
@@ -1649,25 +1692,32 @@ window.__ModuleLoader__.load({
           effortField,
           entry.isDeepSeek ? h('p', { className: 'mb-note', style: { margin: 0 } }, translate('deepseekNote')) : null,
           h('div', { className: 'mb-price-group' },
+            h('div', { className: 'mb-mode-row', style: { marginBottom: 2 } },
+              h('label', { className: 'mb-mode-label', htmlFor: `${id}-price-mode` }, translate('priceModeLabel')),
+              h('select', {
+                id: `${id}-price-mode`,
+                className: 'mb-select mb-mode-select',
+                value: mode,
+                onChange: (event) => onSetPriceMode(index, event.target.value),
+              },
+                h('option', { value: '' }, translate('priceModeCustom')),
+                h('option', { value: 'deepseek-flash' }, translate('priceModeFlash')),
+                h('option', { value: 'deepseek-v4-pro' }, translate('priceModePro')),
+                h('option', { value: 'coding-plan' }, translate('priceModeCoding')))),
             h('div', { className: 'mb-price-group-title' },
-              h('span', null, builtin ? translate('officialPrice') : translate('singlePrice')),
+              h('span', null, modeTitle),
               custom ? h('span', { className: 'mb-tag' }, translate('priceSourceCustom')) : null,
-              h('span', { className: 'mb-muted', style: { fontWeight: 400, fontSize: '11px' } }, translate('perMillion'))),
-            builtin
-              ? h(Fragment, null,
-                h(PriceLines, { pricing, translate, showSource: false }),
-                h('p', { className: 'mb-note' }, translate('deepseekSchedule')))
-              : h(Fragment, null,
-                h('div', { className: 'mb-price-grid' }, fields),
-                custom ? h('p', { className: 'mb-note' }, translate('customPriceNote')) : null),
-            entry.isDeepSeek
-              ? h('div', { className: 'mb-card-actions' },
-                h('button', {
-                  type: 'button',
-                  className: 'mb-btn',
-                  onClick: () => builtin ? onResetPricing(index) : onRestoreOfficial(index),
-                }, builtin ? translate('customizePrice') : translate('useOfficialPrice')))
-              : null)))
+              coding ? null : h('span', { className: 'mb-muted', style: { fontWeight: 400, fontSize: '11px' } }, translate('perMillion'))),
+            coding
+              ? h('p', { className: 'mb-note', style: { margin: 0 } }, translate('codingPlanNote'))
+              : official
+                ? h(Fragment, null,
+                  h(PriceLines, { pricing: shown, translate, showSource: false }),
+                  h('p', { className: 'mb-note' }, translate('deepseekSchedule')))
+                : h(Fragment, null,
+                  h('div', { className: 'mb-price-grid' }, fields),
+                  custom ? h('p', { className: 'mb-note' }, translate('customPriceNote')) : null),
+            h('p', { className: 'mb-note', style: { margin: 0 } }, translate('priceModeNote')))))
     }
 
     // ---------------------------------------------------------------------
@@ -2357,6 +2407,11 @@ window.__ModuleLoader__.load({
           : effectiveEffort === undefined
             ? translate('providerDefault')
             : foundEffort === undefined ? effectiveEffort : effortOptionName(translate, foundEffort)
+      const offeredEfforts = visibleEfforts(
+        currentReasoning?.efforts,
+        currentEntry?.group?.id,
+        effectiveEffort ?? currentReasoning?.defaultEffort,
+      )
       // `auto` is a scheduling hint rather than a fixed level, so it sits first.
       const effortChoices = currentReasoning === undefined
         ? []
@@ -2364,7 +2419,7 @@ window.__ModuleLoader__.load({
           ...(currentReasoning.defaultEffort === undefined
             ? [{ key: 'provider-default', effort: undefined, label: translate('providerDefault') }]
             : []),
-          ...[...currentReasoning.efforts]
+          ...[...offeredEfforts]
             .sort((a, b) => (a.id === 'auto' ? -1 : 0) - (b.id === 'auto' ? -1 : 0))
             .map((effort) => ({
               key: `effort:${effort.id}`,

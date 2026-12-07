@@ -31,6 +31,20 @@ test('the settings group helper forwards every child', () => {
 // A model added in Settings → Models changes the Host catalog without a page
 // reload. The catalog used to be fetched once, so the new model only showed up
 // after a DSH restart; these forwarded events are what refresh it in place.
+test('DeepSeek providers hide the off level unless it is the level in effect', () => {
+  const block = source.match(/const OFF_HIDDEN_PROVIDERS = new Set\([^\n]*\)\n\s*const visibleEfforts = \([\s\S]*?\n {4}\}/)
+  assert.ok(block, 'visibleEfforts is declared next to the hidden-provider set')
+  const build = new Function(`${block[0]}\nreturn visibleEfforts`)()
+  const efforts = [{ id: 'off' }, { id: 'low' }, { id: 'high' }]
+  assert.deepEqual(build(efforts, 'deepseek-account', 'low').map((effort) => effort.id), ['low', 'high'])
+  assert.deepEqual(build(efforts, 'deepseek-official', 'low').map((effort) => effort.id), ['low', 'high'])
+  // The stored level stays representable, the way the native picker keeps it.
+  assert.deepEqual(build(efforts, 'deepseek-account', 'off').map((effort) => effort.id), ['off', 'low', 'high'])
+  // Other providers keep their own list untouched.
+  assert.deepEqual(build(efforts, 'baidu', 'low').map((effort) => effort.id), ['off', 'low', 'high'])
+  assert.deepEqual(build(undefined, 'deepseek-account', 'low'), [])
+})
+
 test('the catalog refreshes when the Host announces a new model list', () => {
   const events = source.match(/const CATALOG_EVENTS = \[([\s\S]*?)\]/)
   assert.ok(events, 'CATALOG_EVENTS is declared')
@@ -49,4 +63,25 @@ test('the catalog refreshes when the Host announces a new model list', () => {
 test('a background refresh keeps the previous catalog on screen', () => {
   assert.match(source, /const hasData = catalog\.snap\.data !== null/)
   assert.match(source, /setCatalog\(hasData \? \{ error: null \} : \{ status: 'loading', error: null \}\)/)
+})
+
+// Every model offers the same four price sources: three typed numbers, the two
+// built-in DeepSeek tables, and the zero-cost Coding Plan. A route must be able to
+// pick one without retyping the official numbers, and the select must ship with
+// every card so switching modes needs no round trip.
+test('the price source select offers all four modes on every model card', () => {
+  assert.match(source, /const PRICE_MODE_IDS = \['deepseek-flash', 'deepseek-v4-pro', 'coding-plan'\]/)
+  for (const [value, key] of [
+    ['', 'priceModeCustom'],
+    ['deepseek-flash', 'priceModeFlash'],
+    ['deepseek-v4-pro', 'priceModePro'],
+    ['coding-plan', 'priceModeCoding'],
+  ]) {
+    assert.match(source, new RegExp(`h\\('option', \\{ value: '${value}' \\}, translate\\('${key}'\\)\\)`), `${key} option is rendered`)
+  }
+  // Saving a mode stores its name, never the numbers, so a later rate change
+  // reaches every route that picked it.
+  assert.match(source, /payload\.push\(routeOf\(entry, \{ mode \}\)\)/)
+  assert.match(source, /archivePayload\.push\(\{ provider, model, pricing: \{ mode \} \}\)/)
+  assert.match(source, /const tables = source\.tables|\{ \.\.\.flat, mode, tables: source\.tables \}/)
 })

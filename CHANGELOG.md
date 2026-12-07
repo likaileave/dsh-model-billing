@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.7.0] - 2026-12-07
+
+### 新增
+
+- 每个模型的价格来源改为四选一：「自定义三档价格」「DeepSeek V4.1 Flash 官方价」「DeepSeek V4 Pro 官方价」「Coding Plan（不计费）」。两个官方价使用插件内置的峰谷表，按北京时间自动切换；Coding Plan 的用量照常计入 token，费用恒为 0，也不计为未定价。
+
+### 变更
+
+- 旧版本对第三方模型标记的「采用官方价」在首次加载时自动迁移为「DeepSeek V4.1 Flash 官方价」；DeepSeek 官方提供方的模型按各自价格表迁移为对应模式，无需重新设置。
+- 切换价格来源时保留模型原有的三档数字，切回「自定义三档价格」可继续编辑。
+
+### 修复
+
+- DeepSeek 官方账号与官方 API 的模型不再列出「Off」档，与原生模型选择器一致；若 Off 正是当前生效的档位，仍保留这一项。
+
+### Added
+
+- A model's price source is now one of four choices: three custom prices, the DeepSeek V4.1 Flash official price, the DeepSeek V4 Pro official price, or Coding Plan (not billed). The two official prices use the plugin's built-in peak and off-peak tables and switch with Beijing time; Coding Plan still counts tokens but never costs anything and is never reported as unpriced.
+
+### Changed
+
+- The old "official price" flag on third-party models is migrated to the DeepSeek V4.1 Flash official price on first load; models on DeepSeek's own provider migrate to the table that matches them, so nothing has to be re-entered.
+- Switching the price source keeps the model's three flat numbers, so switching back to custom prices continues from them.
+
+### Fixed
+
+- Models on the DeepSeek account and official API providers no longer list an "Off" level, matching the native model picker; Off stays listed when it is the level in effect.
+
 ## [0.6.0] - 2026-12-01
 
 ### 新增

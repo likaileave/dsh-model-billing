@@ -78,6 +78,17 @@ const DEEPSEEK_PRICES = {
   },
 }
 
+// How a route is priced. Absent `mode` means the user's own prices (one for each
+// of cache-hit input, cache-miss input and output); the three explicit modes are
+// built-in tables (or a zero-cost plan) the Host owns, so a model from any provider
+// can use them without retyping numbers.
+const PRICE_MODE_LABELS = {
+  'deepseek-flash': 'DeepSeek V4.1 Flash',
+  'deepseek-v4-pro': 'DeepSeek V4 Pro',
+}
+const PRICE_MODE_CODING = 'coding-plan'
+const PRICE_MODES = new Set([...Object.keys(PRICE_MODE_LABELS), PRICE_MODE_CODING])
+
 // Chinese statutory holidays (2026 and 2027). Weekends are always off-peak; these
 // dates are the extra weekday closures that must not be billed at peak rates.
 // 2027 source: 国办发明电〔2026〕10号 (2026-11-05).
@@ -292,7 +303,16 @@ function pricingArchive(state) {
     const provider = key.slice(0, at)
     const model = key.slice(at + KEY_SEPARATOR.length)
     if (!validRoute(provider, model)) continue
-    rows.push({ provider, model, pricing: { ...publicPricing(value), source: 'user' } })
+    const saved = publicPricing(value)
+    rows.push({
+      provider,
+      model,
+      pricing: saved.mode === PRICE_MODE_CODING
+        ? { ...codingPlanCard(), ...saved, source: 'coding' }
+        : validPriceMode(saved.mode)
+          ? { ...officialTableCard(saved.mode), ...saved, source: 'official' }
+          : { ...saved, source: 'user' },
+    })
   }
   return rows.sort((left, right) =>
     left.provider.localeCompare(right.provider) || left.model.localeCompare(right.model))
@@ -371,7 +391,28 @@ function publicPricing(value) {
   if (source === null || typeof source !== 'object') return fallback
   const result = {}
   for (const field of PRICE_FIELDS) result[field] = priceOrNull(source[field])
+  // A built-in table is a mode, not a price set: keep it so a reload still knows
+  // which table the route picked instead of falling back to three blanks.
+  if (validPriceMode(source.mode)) result.mode = source.mode
   return result
+}
+
+/** One built-in official table, in the shape the Client renders. */
+function officialTableCard(mode) {
+  const rates = DEEPSEEK_PRICES[mode]
+  return {
+    mode,
+    builtin: true,
+    label: PRICE_MODE_LABELS[mode],
+    peak: { ...rates.peak },
+    offPeak: { ...rates.offPeak },
+    schedule: DEEPSEEK_PRICING_SCHEDULE,
+  }
+}
+
+/** The zero-cost plan card: usage is still counted, only the money is zero. */
+function codingPlanCard() {
+  return { mode: PRICE_MODE_CODING, codingPlan: true, label: 'Coding Plan' }
 }
 
 /** Official DeepSeek peak/off-peak prices, built in rather than user-edited. */
@@ -387,14 +428,66 @@ function deepseekBuiltinPricing(provider, model) {
   }
 }
 
+/** Whether a saved price set named one of the built-in modes. */
+function validPriceMode(value) {
+  return typeof value === 'string' && PRICE_MODES.has(value)
+}
+
 /**
- * The single pricing resolver shared by catalog and usage. A user-supplied price
- * set always wins; otherwise a DeepSeek route falls back to the built-in official
- * table, and every other route stays on its saved flat prices.
- * @returns {{ kind: 'builtin'|'custom'|'flat'|'none', prices: object, complete: boolean, source: 'official'|'user' }}
+ * Older state files said "use the built-in table" with `builtin: true` instead of
+ * naming the table. DeepSeek's own routes meant "keep this model's rates"; every
+ * other provider meant the Flash table, which is now an explicit mode.
+ */
+function migrateLegacyMode(provider, model, value) {
+  const prices = publicPricing(value)
+  if (validPriceMode(prices.mode) || value?.builtin !== true) return prices
+  const flat = { cacheHit: prices.cacheHit, cacheMiss: prices.cacheMiss, output: prices.output }
+  if (!isOfficialDeepSeekProvider(provider)) return { ...flat, mode: 'deepseek-flash' }
+  const rates = builtinRatesFor(model)
+  if (rates === DEEPSEEK_PRICES['deepseek-flash']) return { ...flat, mode: 'deepseek-flash' }
+  if (rates === DEEPSEEK_PRICES['deepseek-v4-pro']) return { ...flat, mode: 'deepseek-v4-pro' }
+  return flat
+}
+
+/**
+ * A mode keeps the flat numbers the route had before, so switching back to custom
+ * prices does not start the user from three blanks.
+ */
+function mergePriceMode(previous, next) {
+  const nextPrices = publicPricing(next)
+  if (!validPriceMode(nextPrices.mode)) {
+    delete nextPrices.mode
+    return nextPrices
+  }
+  const before = publicPricing(previous)
+  return {
+    cacheHit: before.cacheHit ?? nextPrices.cacheHit,
+    cacheMiss: before.cacheMiss ?? nextPrices.cacheMiss,
+    output: before.output ?? nextPrices.output,
+    mode: nextPrices.mode,
+  }
+}
+
+/**
+ * The single pricing resolver shared by catalog and usage. A named mode picks one
+ * built-in table (Coding Plan charges nothing); otherwise a complete user price set
+ * wins, an official DeepSeek route falls back to its own built-in table, and every
+ * other route keeps its saved flat prices.
+ * @returns {{ kind: 'builtin'|'coding'|'custom'|'flat'|'none', prices: object, complete: boolean, source: 'official'|'coding'|'user', table?: string }}
  */
 function resolveRoutePricing(provider, model, savedPricing, time) {
   const saved = publicPricing(savedPricing)
+  // An explicit mode wins everywhere, including DeepSeek's own routes: picking
+  // V4 Pro on a flash route means the selected table, not the model's default.
+  if (saved.mode === PRICE_MODE_CODING) {
+    // Known free, not unknown: the tokens still count, the money is a real zero.
+    return { kind: 'coding', prices: { cacheHit: 0, cacheMiss: 0, output: 0 }, complete: true, source: 'coding' }
+  }
+  if (validPriceMode(saved.mode)) {
+    const rates = DEEPSEEK_PRICES[saved.mode]
+    const prices = deepseekPeakAt(time) ? rates.peak : rates.offPeak
+    return { kind: 'builtin', prices: { ...prices }, complete: priceSetComplete(prices), source: 'official', table: saved.mode }
+  }
   if (priceSetComplete(saved)) return { kind: 'custom', prices: saved, complete: true, source: 'user' }
   const rates = isOfficialDeepSeekProvider(provider) ? builtinRatesFor(model) : undefined
   if (rates !== undefined) {
@@ -406,17 +499,34 @@ function resolveRoutePricing(provider, model, savedPricing, time) {
   return { kind: complete ? 'flat' : 'none', prices, complete, source: 'user' }
 }
 
-/** Pricing as presented to the Client: the built-in official table or the saved flat prices. */
+/**
+ * Pricing as presented to the Client: the mode the route picked, every built-in
+ * table it could pick instead, and the saved flat prices.
+ */
 function catalogPricing(provider, model, value) {
+  const saved = publicPricing(value)
+  // Both tables ship with every row so the settings select can switch modes
+  // locally, without another round trip.
+  const tables = {
+    'deepseek-flash': officialTableCard('deepseek-flash'),
+    'deepseek-v4-pro': officialTableCard('deepseek-v4-pro'),
+  }
+  if (saved.mode === PRICE_MODE_CODING) {
+    // Keep the flat numbers next to the mode: "custom prices" returns them.
+    return { ...codingPlanCard(), cacheHit: saved.cacheHit, cacheMiss: saved.cacheMiss, output: saved.output, source: 'coding', tables }
+  }
+  if (validPriceMode(saved.mode)) {
+    return { ...tables[saved.mode], cacheHit: saved.cacheHit, cacheMiss: saved.cacheMiss, output: saved.output, source: 'official', tables }
+  }
   const resolved = resolveRoutePricing(provider, model, value, Date.now())
-  if (resolved.kind === 'builtin') return { ...deepseekBuiltinPricing(provider, model), source: 'official' }
-  // Keep the official table alongside a custom DeepSeek price so the settings page
-  // can offer "restore official prices" without another round trip.
+  if (resolved.kind === 'builtin') return { ...deepseekBuiltinPricing(provider, model), source: 'official', tables }
+  // DeepSeek's own routes still expose their table so the Client can describe it.
   const official = isOfficialDeepSeekProvider(provider) ? deepseekBuiltinPricing(provider, model) : null
   return {
     ...resolved.prices,
     source: 'user',
     ...official === null ? {} : { official },
+    tables,
   }
 }
 
@@ -612,7 +722,9 @@ function computeSessionUsage(events, pricingByKey = new Map(), nameByKey = new M
     const effective = resolved.prices
     const complete = resolved.complete
     const cost = !complete ? 0 : estimateAttemptCost(usage, effective)
-    const deepseek = resolved.kind === 'builtin'
+    // Only DeepSeek's own routes get the DeepSeek tag: an explicit built-in table on
+    // another provider bills the same way but is not a DeepSeek route.
+    const deepseek = resolved.kind === 'builtin' && resolved.table === undefined
     const attempt = {
       seq: event.seq,
       time,
@@ -1027,7 +1139,8 @@ function normalizeState(raw) {
     for (const [key, value] of Object.entries(raw.pricing)) {
       if (count >= MAX_STORED_PRICES) break
       if (key.includes(KEY_SEPARATOR)) {
-        state.pricing[key] = publicPricing(value)
+        const [provider, model] = key.split(KEY_SEPARATOR)
+        state.pricing[key] = migrateLegacyMode(provider, model, value)
         count += 1
       }
     }
@@ -1095,10 +1208,18 @@ async function saveOrderAndPrices(ctx, body) {
     if (entry?.effort !== undefined && !validEffort(entry.effort)) {
       throw new BillingRefusal(400, 'bad-request', 'effort must be a non-empty string of at most 64 characters when present')
     }
+    if (entry?.pricing !== undefined && entry.pricing !== null && typeof entry.pricing === 'object'
+      && entry.pricing.mode !== undefined && !validPriceMode(entry.pricing.mode)) {
+      throw new BillingRefusal(400, 'bad-request', 'pricing.mode must be one of deepseek-flash, deepseek-v4-pro, coding-plan when present')
+    }
   }
   for (const entry of body?.pricingArchive ?? []) {
     if (!validRoute(entry?.provider, entry?.model)) {
       throw new BillingRefusal(400, 'bad-request', 'every archived price needs a non-empty provider and model id')
+    }
+    if (entry?.pricing !== undefined && entry.pricing !== null && typeof entry.pricing === 'object'
+      && entry.pricing.mode !== undefined && !validPriceMode(entry.pricing.mode)) {
+      throw new BillingRefusal(400, 'bad-request', 'pricing.mode must be one of deepseek-flash, deepseek-v4-pro, coding-plan when present')
     }
   }
   // Read, merge and write as one queued unit. Doing the read outside the queue
@@ -1137,7 +1258,7 @@ async function saveOrderAndPrices(ctx, body) {
           ...entry.hidden === true ? { hidden: true } : {},
           ...(validEffort(entry.effort) ? { effort: entry.effort } : {}),
         })
-        pricing[key] = publicPricing(entry.pricing)
+        pricing[key] = mergePriceMode(state.pricing[key], entry.pricing)
       }
     }
     if (archiveSupplied) {
@@ -1149,9 +1270,10 @@ async function saveOrderAndPrices(ctx, body) {
           throw new BillingRefusal(400, 'bad-request', `archived price targets a configured model: ${provider}/${model}`)
         }
         const archived = publicPricing(entry.pricing)
-        // Three blank fields mean "remove this price-book entry".
-        if (PRICE_FIELDS.every((field) => archived[field] === null)) delete pricing[key]
-        else pricing[key] = archived
+        // Three blank fields mean "remove this price-book entry"; a built-in mode
+        // survives because it stores a mode instead of prices.
+        if (PRICE_FIELDS.every((field) => archived[field] === null) && archived.mode === undefined) delete pricing[key]
+        else pricing[key] = mergePriceMode(state.pricing[key], archived)
       }
       // A supplied archive is the whole list: anything it no longer mentions is
       // deleted, otherwise removing a row in the UI would bounce back on reload.
@@ -1615,6 +1737,7 @@ export const __test = {
   builtinRatesFor,
   buildCatalog,
   catalogPricing,
+  codingPlanCard,
   computeSessionUsage,
   deepseekBuiltinPricing,
   deepseekPeakAt,
@@ -1624,6 +1747,8 @@ export const __test = {
   isDeepSeekRoute,
   isOfficialDeepSeekProvider,
   isStateTooNew,
+  officialTableCard,
+  validPriceMode,
   loadState,
   modelKey,
   normalizeDisplay,

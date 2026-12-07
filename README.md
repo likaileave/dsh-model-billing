@@ -31,9 +31,9 @@
 - **自定义模型顺序**：在“设置 → 模型与费用”中排列已配置模型。每行左侧的位次是输入框，填入目标位次后按回车或离开输入框即移动；「插入方式」决定排在该位次还是该位次之后，与模型原来在第几位无关，↑ / ↓ 仍可微调。模型选择器按这个顺序展示，跨提供方也保持你排的顺序，并用提供方名称分组。
 - **隐藏模型**：每个模型行有隐藏开关。隐藏后该模型不再出现在模型选择器中，价格与费用估算照旧；正在使用的模型仍会保留在选择器里。隐藏不会删除配置。
 - **设置自动保存**：改动停止约 0.7 秒后自动提交，页首标注会自动保存，不再有手动保存与撤销按钮。
-- **三档 token 价格**：每个模型可填写每百万 tokens 的缓存命中输入、缓存未命中输入、输出价格。`0` 是有效价格，留空表示未设置。
+- **价格来源四选一**：每个模型的价格来源可选「自定义三档价格」（每百万 tokens 的缓存命中输入、缓存未命中输入、输出；`0` 是有效价格，留空表示未设置）、「DeepSeek V4.1 Flash 官方价」、「DeepSeek V4 Pro 官方价」或「Coding Plan（不计费）」。两个官方价用插件内置的峰谷表，按北京时间自动切换；Coding Plan 的用量照常统计 token，费用恒为 0，也不计为「未定价」。
 - **每模型默认推理强度**：模型卡里可选「跟随模型默认」或一个具体档位。用模型选择器切到该模型时自动使用该强度，模型不再提供该档位时不下发；已失效的档位会标注保留。装了 `dsh-thinking-levels` 时还会出现它的「Auto」档，由该插件按工具调用历史逐轮决定。
-- **DeepSeek 官方价内置**：`deepseek-flash`（含 `deepseek-v4-flash`、`deepseek-v4-flash-vision-exp` 等同价别名）和 `deepseek-v4-pro` 默认使用 DeepSeek 官网的峰谷价，并在设置页标明“官方价”；填入完整的三档自定义价即可覆盖官方价，标为“自定义”。
+- **DeepSeek 官方价可套用到任意提供方**：`deepseek-flash`（含 `deepseek-v4-flash`、`deepseek-v4-flash-vision-exp` 等同价别名）和 `deepseek-v4-pro` 默认使用 DeepSeek 官网的峰谷价，并在设置页标明“官方价”；第三方提供方上的同款模型也能选这两张表。选「自定义三档价格」即可覆盖，标为“自定义”。
 - **逐轮费用与使用模型**：每轮结束后在轮尾显示这一轮使用的模型，以及该轮费用和缓存命中率。
 - **可配置轮尾**：在设置中总开关轮尾显示，并可分别开关使用模型、模型提供商、费用、token、缓存命中率、文字标签，调整字号、间距和字重；也可以关闭选择器接管，恢复 DSH 内置模型选择器。输入框下方的费用估算另有独立开关。
 - **选择器里的团队协作开关**：接管选择器时，推理强度下方保留 DSH 的「启用智能体团队协作」开关，行为与内置开关一致（子代理会话隐藏、关闭前弹同一份警告确认、失败提示同文），旁边的 ⓘ 显示原生说明。
@@ -167,9 +167,9 @@ node --test test/*.test.mjs
 - **Custom model order** in Settings → Models & Cost. The number at the left of each row is an input: type a target position and press Enter (or leave the field) to move the model, and "Insert as" chooses whether it lands at that position or one below, independent of where it came from; the arrows still nudge. The composer picker follows that order across providers and groups models by provider.
 - **Hide models**: each row has a hide switch. Hidden models leave the picker while prices and estimates keep counting them, and the model in use stays listed. Hiding never deletes the configuration.
 - **Automatic saving**: edits are submitted about 0.7 s after you stop making them, the page says so, and the manual save and discard buttons are gone.
-- **Three prices per model**: cache-hit input, cache-miss input, and output, in CNY per million tokens. `0` is a valid price; blank means unset.
+- **Four price sources per model**: three custom prices (cache-hit input, cache-miss input, and output, in CNY per million tokens; `0` is valid and blank means unset), the DeepSeek V4.1 Flash official price, the DeepSeek V4 Pro official price, or Coding Plan (not billed). The two official prices use the built-in peak and off-peak Beijing-time tables; Coding Plan still counts tokens but never costs anything and is never reported as unpriced.
 - **Per-model default reasoning effort**: each model card offers "Follow the model default" or a specific level. Switching to that model from the picker applies it, nothing is sent when the model no longer offers that level, and a stale level stays listed with a label. With `dsh-thinking-levels` installed its "Auto" level appears too, and that plugin picks the effort each round from tool history.
-- **Built-in official DeepSeek pricing** for `deepseek-flash` (and the same-rate aliases `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp`) and `deepseek-v4-pro`, selected per usage event between peak and off-peak Beijing time. A complete set of custom prices overrides the table and is labelled "Custom".
+- **Built-in official DeepSeek pricing for any provider**: `deepseek-flash` (and the same-rate aliases `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp`) and `deepseek-v4-pro` use DeepSeek's peak and off-peak tables by default and are labelled "Official"; models on third-party providers can select the same two tables. Choosing three custom prices overrides them and is labelled "Custom".
 - **Per-turn model and amount** at the end of each turn, together with the turn's cache-hit rate.
 - **Configurable turn tail**: a master switch for the turn tail, plus individual toggles for models, provider names, cost, tokens, cache-hit rate, and text labels; adjust font size, spacing, and weight; or disable the picker takeover to restore the built-in DSH picker. The composer cost estimate has its own switch.
 - **Team switch in the picker**: while the plugin owns the picker, DSH's "Enable agent teamwork" switch stays below the reasoning effort rows. It behaves like the built-in switch — hidden for subagent sessions, the same disable warning, the same failure message — and its ⓘ shows the native description on hover or focus.

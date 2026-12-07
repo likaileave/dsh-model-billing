@@ -19,6 +19,7 @@ const {
   normalizeState,
   normalizeUsage,
   publicPricing,
+  resolveRoutePricing,
   saveOrderAndPrices,
   trustedAuthority,
   validRoute,
@@ -83,7 +84,16 @@ test('hardcodes the official DeepSeek peak and off-peak prices', () => {
   assert.deepEqual(pro.peak, { cacheHit: 0.3, cacheMiss: 9, output: 27 })
   assert.deepEqual(pro.offPeak, { cacheHit: 0.15, cacheMiss: 4.5, output: 13.5 })
   assert.equal(deepseekBuiltinPricing('qwen', 'qwen3.8-flash'), null)
-  assert.deepEqual(catalogPricing('qwen', 'qwen3.8-flash', qwenPricing), { ...qwenPricing, source: 'user' })
+  // Every route also carries the built-in tables so the settings page can offer them.
+  const shown = catalogPricing('qwen', 'qwen3.8-flash', qwenPricing)
+  assert.deepEqual(
+    { cacheHit: shown.cacheHit, cacheMiss: shown.cacheMiss, output: shown.output, source: shown.source },
+    { ...qwenPricing, source: 'user' },
+  )
+  assert.equal(shown.tables['deepseek-flash'].label, 'DeepSeek V4.1 Flash')
+  assert.equal(shown.tables['deepseek-v4-pro'].label, 'DeepSeek V4 Pro')
+  assert.equal(shown.tables['deepseek-flash'].peak.cacheMiss, 2)
+  assert.equal(shown.tables['deepseek-v4-pro'].peak.cacheMiss, 9)
 })
 
 test('prices DeepSeek by Beijing peak, lunch, weekend and holiday windows', () => {
@@ -526,6 +536,220 @@ test('lets a user price override the official DeepSeek built-in table', async ()
   const shown = catalogPricing('deepseek-account', 'deepseek-flash', { cacheHit: 9, cacheMiss: 99, output: 999 })
   assert.equal(shown.source, 'user')
   assert.equal(shown.official.peak.cacheMiss, 2)
+})
+
+test('bills a model from another provider at the DeepSeek Flash table', async () => {
+  // 2026-10-26T02:00:00Z is Beijing 10:00 Monday — peak, where flash cacheMiss is 2.
+  const peak = Date.parse('2026-10-26T02:00:00Z')
+  const flash = { mode: 'deepseek-flash' }
+  const resolved = resolveRoutePricing('baidu', 'deepseek-v4.1-flash-1017', flash, peak)
+  assert.equal(resolved.kind, 'builtin')
+  assert.equal(resolved.table, 'deepseek-flash')
+  assert.equal(resolved.prices.cacheMiss, 2)
+
+  // The same route after Beijing lunch is off-peak, so the numbers follow the clock.
+  const offPeak = Date.parse('2026-10-26T05:00:00Z')
+  assert.equal(resolveRoutePricing('baidu', 'deepseek-v4.1-flash-1017', flash, offPeak).prices.cacheMiss, 1)
+
+  const shown = catalogPricing('baidu', 'deepseek-v4.1-flash-1017', flash)
+  assert.equal(shown.builtin, true)
+  assert.equal(shown.mode, 'deepseek-flash')
+  assert.equal(shown.label, 'DeepSeek V4.1 Flash')
+  // Every row carries both tables, so the select needs no round trip.
+  assert.equal(shown.tables['deepseek-v4-pro'].peak.cacheMiss, 9)
+
+  // An unpriced model can still preview the tables without picking one.
+  const preview = catalogPricing('xiaomi', 'mimo-v2.6-flash', { cacheHit: 0.02, cacheMiss: 1, output: 2 })
+  assert.equal(preview.tables['deepseek-flash'].peak.cacheMiss, 2)
+  assert.equal(preview.source, 'user')
+
+  // Billing uses the selected table: 1M peak cache-miss tokens cost the flash rate.
+  const opted = new Map([[key('baidu', 'deepseek-v4.1-flash-1017'), flash]])
+  const totals = computeSessionUsage(
+    [assistant(1, 1, 1, 'baidu', 'deepseek-v4.1-flash-1017', { inputTokens: 1_000_000, outputTokens: 0 }, peak)],
+    opted,
+  ).totals
+  assert.equal(totals.cost, 2)
+  assert.equal(totals.unpricedAttempts, 0)
+})
+
+test('bills a model from another provider at the DeepSeek V4 Pro table', () => {
+  const peak = Date.parse('2026-10-26T02:00:00Z')
+  const pro = { mode: 'deepseek-v4-pro' }
+  const resolved = resolveRoutePricing('baidu', 'deepseek-v4.1-flash-1017', pro, peak)
+  assert.equal(resolved.kind, 'builtin')
+  assert.equal(resolved.table, 'deepseek-v4-pro')
+  // Pro peak cacheMiss is 9, not the flash table's 2.
+  assert.equal(resolved.prices.cacheMiss, 9)
+  const offPeak = Date.parse('2026-10-26T05:00:00Z')
+  assert.equal(resolveRoutePricing('baidu', 'deepseek-v4.1-flash-1017', pro, offPeak).prices.cacheMiss, 4.5)
+
+  const totals = computeSessionUsage(
+    [assistant(1, 1, 1, 'baidu', 'deepseek-v4.1-flash-1017', { inputTokens: 1_000_000, outputTokens: 0 }, peak)],
+    new Map([[key('baidu', 'deepseek-v4.1-flash-1017'), pro]]),
+  ).totals
+  assert.equal(totals.cost, 9)
+})
+
+test('counts usage for a Coding Plan model without charging for it', () => {
+  const peak = Date.parse('2026-10-26T02:00:00Z')
+  const coding = { mode: 'coding-plan' }
+  const resolved = resolveRoutePricing('baidu', 'deepseek-v4.1-flash-1017', coding, peak)
+  assert.equal(resolved.kind, 'coding')
+  assert.equal(resolved.complete, true)
+  assert.equal(resolved.prices.cacheMiss, 0)
+
+  const usage = computeSessionUsage(
+    [assistant(1, 1, 1, 'baidu', 'deepseek-v4.1-flash-1017', { inputTokens: 1_000_000, outputTokens: 500 }, peak)],
+    new Map([[key('baidu', 'deepseek-v4.1-flash-1017'), coding]]),
+  ).totals
+  // Free is not unpriced: the tokens still count, the money is a known zero.
+  assert.equal(usage.cost, 0)
+  assert.equal(usage.costKnown, true)
+  assert.equal(usage.unpricedAttempts, 0)
+  assert.equal(usage.uncachedInputTokens + usage.cacheReadTokens, 1_000_000)
+  assert.equal(usage.outputTokens, 500)
+
+  const shown = catalogPricing('baidu', 'deepseek-v4.1-flash-1017', coding)
+  assert.equal(shown.mode, 'coding-plan')
+  assert.equal(shown.codingPlan, true)
+  assert.equal(shown.builtin, undefined)
+})
+
+test('migrates the legacy builtin flag into an explicit price mode', () => {
+  // Old saves stored "official table" as a flag. DeepSeek's own routes meant the
+  // model's own table; another provider meant the Flash table.
+  const migrated = normalizeState({
+    order: [],
+    pricing: {
+      [key('deepseek-account', 'deepseek-flash')]: { cacheHit: null, cacheMiss: null, output: null, builtin: true },
+      [key('deepseek-account', 'deepseek-v4-pro')]: { cacheHit: null, cacheMiss: null, output: null, builtin: true },
+      [key('baidu', 'deepseek-v4.1-flash-1017')]: { cacheHit: null, cacheMiss: null, output: null, builtin: true },
+      [key('xiaomi', 'mimo-v2.6-flash')]: { cacheHit: 0.02, cacheMiss: 1, output: 2 },
+    },
+  })
+  assert.equal(publicPricing(migrated.pricing[key('deepseek-account', 'deepseek-flash')]).mode, 'deepseek-flash')
+  assert.equal(publicPricing(migrated.pricing[key('deepseek-account', 'deepseek-v4-pro')]).mode, 'deepseek-v4-pro')
+  assert.equal(publicPricing(migrated.pricing[key('baidu', 'deepseek-v4.1-flash-1017')]).mode, 'deepseek-flash')
+  // A plain custom price set stays custom: no mode is invented for it.
+  assert.equal(publicPricing(migrated.pricing[key('xiaomi', 'mimo-v2.6-flash')]).mode, undefined)
+  assert.equal(publicPricing(migrated.pricing[key('xiaomi', 'mimo-v2.6-flash')]).cacheMiss, 1)
+})
+
+test('keeps the selected table across a save and a reload', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-model-billing-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = directory
+  const ctx = { logger: { warn() {} } }
+  try {
+    await saveOrderAndPrices(ctx, {
+      models: [{ provider: 'baidu', model: 'deepseek-v4.1-flash-1017', pricing: { mode: 'deepseek-flash' } }],
+    })
+    const state = await loadState(ctx)
+    const stored = publicPricing(state.pricing[key('baidu', 'deepseek-v4.1-flash-1017')])
+    assert.equal(stored.mode, 'deepseek-flash')
+    // Reloading the state file must not turn the mode back into three blanks.
+    const normalized = normalizeState(state)
+    assert.equal(publicPricing(normalized.pricing[key('baidu', 'deepseek-v4.1-flash-1017')]).mode, 'deepseek-flash')
+    const card = catalogPricing('baidu', 'deepseek-v4.1-flash-1017', normalized.pricing[key('baidu', 'deepseek-v4.1-flash-1017')])
+    assert.equal(card.mode, 'deepseek-flash')
+    assert.equal(card.builtin, true)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('remembers custom prices when a route switches to a built-in table', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-model-billing-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = directory
+  const ctx = { logger: { warn() {} } }
+  try {
+    const route = { provider: 'baidu', model: 'deepseek-v4.1-flash-1017' }
+    await saveOrderAndPrices(ctx, {
+      models: [{ ...route, pricing: { cacheHit: 0.02, cacheMiss: 1, output: 2 } }],
+    })
+    await saveOrderAndPrices(ctx, {
+      models: [{ ...route, pricing: { mode: 'deepseek-v4-pro' } }],
+    })
+    const state = await loadState(ctx)
+    const stored = publicPricing(state.pricing[key('baidu', 'deepseek-v4.1-flash-1017')])
+    assert.equal(stored.mode, 'deepseek-v4-pro')
+    // The old numbers ride along, so "custom prices" returns them prefilled.
+    assert.equal(stored.cacheMiss, 1)
+    assert.equal(catalogPricing('baidu', 'deepseek-v4.1-flash-1017', stored).mode, 'deepseek-v4-pro')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('an explicit table wins even on DeepSeek routes, and no mode keeps the model table', () => {
+  const peak = Date.parse('2026-10-26T02:00:00Z')
+  // deepseek-v4-pro peak cacheMiss is 9; the flash table would say 2.
+  const explicit = resolveRoutePricing('deepseek-account', 'deepseek-v4-pro', { mode: 'deepseek-flash' }, peak)
+  assert.equal(explicit.kind, 'builtin')
+  assert.equal(explicit.table, 'deepseek-flash')
+  assert.equal(explicit.prices.cacheMiss, 2)
+
+  // With no mode picked, the route keeps the table its own model ships with.
+  const own = resolveRoutePricing('deepseek-account', 'deepseek-v4-pro', {}, peak)
+  assert.equal(own.table, undefined)
+  assert.equal(own.prices.cacheMiss, 9)
+})
+
+test('rejects an unknown pricing.mode', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-model-billing-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = directory
+  const ctx = { logger: { warn() {} } }
+  try {
+    await assert.rejects(
+      saveOrderAndPrices(ctx, {
+        models: [{ provider: 'baidu', model: 'deepseek-v4.1-flash-1017', pricing: { mode: 'cheap' } }],
+      }),
+      /pricing\.mode must be one of/,
+    )
+    await assert.rejects(
+      saveOrderAndPrices(ctx, {
+        pricingArchive: [{ provider: 'baidu', model: 'deepseek-v4.1-flash-1017', pricing: { mode: 42 } }],
+      }),
+      /pricing\.mode must be one of/,
+    )
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('keeps a built-in mode in the price book instead of deleting it as blank', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-model-billing-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = directory
+  const ctx = { logger: { warn() {} } }
+  try {
+    const entry = { provider: 'baidu', model: 'deepseek-v4.1-flash-1017', pricing: { mode: 'coding-plan' } }
+    await saveOrderAndPrices(ctx, { pricingArchive: [entry] })
+    // Saving the archive again with the same row must not drop it.
+    await saveOrderAndPrices(ctx, { pricingArchive: [entry] })
+    const state = await loadState(ctx)
+    const stored = state.pricing[key('baidu', 'deepseek-v4.1-flash-1017')]
+    assert.equal(publicPricing(stored).mode, 'coding-plan')
+    // Three genuinely blank fields still mean "remove".
+    await saveOrderAndPrices(ctx, {
+      pricingArchive: [{ provider: 'baidu', model: 'deepseek-v4.1-flash-1017', pricing: {} }],
+    })
+    const after = await loadState(ctx)
+    assert.equal(after.pricing[key('baidu', 'deepseek-v4.1-flash-1017')], undefined)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test('trusts loopback and the address the socket actually listens on', () => {
