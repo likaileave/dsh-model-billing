@@ -78,7 +78,7 @@ DeepSeek 价格默认只读展示；如需按其他渠道或折扣价计费，�
 
 ### 安装
 
-需要 DSH `^0.2.1-rc.3`。
+需要 DSH `>=0.3.0-alpha.1`（0.3.x 及以上）。
 
 **npm**
 
@@ -208,7 +208,7 @@ The plugin ships **no third-party price defaults**. Enter your provider's actual
 
 ### Install
 
-Requires DSH `^0.2.1-rc.3`.
+Requires DSH `>=0.3.0-alpha.1` (0.3.x and later).
 
 **npm**
 
