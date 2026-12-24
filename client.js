@@ -820,7 +820,7 @@ window.__ModuleLoader__.load({
       .mb-muted { color: var(--dsw-alias-label-secondary, #a5a5ad); }
       .mb-spacer { flex: 1; }
       .mb-btn { appearance: none; height: 30px; padding: 0 11px; border: 1px solid var(--dsw-alias-border-l2, #3a3a3d); border-radius: 7px; background: var(--dsw-alias-bg-layer-1, #202024); color: var(--dsw-alias-label-primary, #e8e8ea); font: inherit; font-size: 12px; cursor: pointer; }
-      .mb-btn:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-2, #26262a); }
+      .mb-btn:not(.mb-btn-primary):hover:not(:disabled) { background: var(--dsw-alias-bg-layer-2, #26262a); }
       .mb-btn:disabled { opacity: 1; color: var(--dsw-alias-label-secondary, #a5a5ad); border-color: var(--dsw-alias-border-l1, rgba(255, 255, 255, .1)); background: var(--dsw-alias-bg-layer-1, #202024); cursor: default; }
       .mb-btn-primary { background: var(--dsw-alias-brand-primary, #3b82f6); border-color: var(--dsw-alias-brand-primary, #3b82f6); color: var(--dsw-alias-bg-base, #14141a); font-weight: 600; }
       .mb-btn-primary:hover:not(:disabled) { opacity: .9; }
@@ -2926,7 +2926,7 @@ window.__ModuleLoader__.load({
         localeService = ctx.get('locale')
         publishModelDirectories(ctx.get('modelDirectories'))
         // Agent Teams is optional: without its remote the teamwork row stays hidden.
-        ctx.inject(['remote', 'remote.agentTeams'], (scope) => {
+        ctx.inject(['remote', 'remote:agentTeams'], (scope) => {
           publishAgentTeams(scope.remote.agentTeams)
           return () => {
             publishAgentTeams(null)

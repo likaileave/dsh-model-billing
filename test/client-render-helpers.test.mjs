@@ -85,3 +85,11 @@ test('the price source select offers all four modes on every model card', () => 
   assert.match(source, /archivePayload\.push\(\{ provider, model, pricing: \{ mode \} \}\)/)
   assert.match(source, /const tables = source\.tables|\{ \.\.\.flat, mode, tables: source\.tables \}/)
 })
+
+// A primary button uses the base background colour for its text. The generic
+// button hover recolours the background, which made that text dark-on-dark in
+// the dark theme; the primary hover must keep its brand background instead.
+test('the generic button hover does not recolour the primary button', () => {
+  assert.match(source, /\.mb-btn:not\(\.mb-btn-primary\):hover:not\(:disabled\)/)
+  assert.doesNotMatch(source, /\.mb-btn:hover/)
+})
